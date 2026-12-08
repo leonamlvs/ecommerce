@@ -5,6 +5,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import SwaggerParser from "@apidevtools/swagger-parser";
 import Ajv2020 from "ajv/dist/2020.js";
+import addFormats from "ajv-formats";
 
 const contracts = new URL("../contracts/", import.meta.url);
 const vendor = new URL("vendor/fraud-engine/assessments/v1/", contracts);
@@ -31,6 +32,7 @@ const operation = receiver.paths["/v1/webhooks/risk"].post;
 const producer = snapshot("assessments.openapi.json");
 const schema = snapshot("assessments.schema.json");
 const ajv = new Ajv2020({ strict: true });
+addFormats(ajv, ["date-time"]);
 ajv.addSchema(schema);
 const expectedReceiverRef =
   "../../vendor/fraud-engine/assessments/v1/assessments.schema.json#/$defs/RiskCallback";
@@ -92,6 +94,10 @@ test("the receiver accepts compatible callbacks and rejects breaking fixtures", 
   );
   const approved = snapshot("fixtures/callback-approve.json");
   assert.equal(validate({ ...approved, schemaVersion: 2 }), false);
+  assert.equal(
+    validate({ ...approved, occurredAt: "2026-02-31T20:00:00Z" }),
+    false,
+  );
   delete approved.requestId;
   assert.equal(validate(approved), false);
 });

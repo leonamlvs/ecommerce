@@ -1,14 +1,14 @@
 {
   "repository": "leonamlvs/fraud-engine",
-  "commit": "fc49ff0b34eb7e675e3a10aafcbaafd7cf3acbea",
+  "commit": "6a1d5a668acf124d3043ed7e4a09106ab877162e",
   "version": "1.0.0",
   "sha256": {
     "assessments.openapi.json": "d3d069faca06bb6640f383dcaf1aaec1f76f7167a16bb64395f80ae20a1afb74",
-    "assessments.schema.json": "920610e43897ab3732e7d553d3d922adc7cdc79fc258e219dc22e4e7ff797e4f",
-    "fixtures/callback-approve.json": "992cbab5a9f9bd22c4641a707f3ed2fd6c9803d3e1d3019d7b80c03bc4899c5d",
-    "fixtures/callback-cancelled.json": "cf7ff76a0dce3bc1361468aa34f9304650c5b1ed54b1e2a2e82ff76dc70dfbc5",
-    "fixtures/callback-error.json": "8ccf643ad2eb800d7b5248ee6749e79e532cfa04d5796e440eb69d342bc238b7",
-    "fixtures/callback-incompatible.json": "a278c9f77665d4566b68033b19bf887948daefe438d5c3c2e7be99e9a218384a",
-    "fixtures/callback-review.json": "fd511e85e03f1e2559bcbb3ba95411b4b6244ed4c1779b5b71cdf7fdad45e207"
+    "assessments.schema.json": "888534c702eb1a740e46d9902cafc93ee55a9fd0b08b96d3c07b015190efcef3",
+    "fixtures/callback-approve.json": "a60f596fad481952a36762d1a5ce1eec9f40d73b08d6773c8730284f30a73a3f",
+    "fixtures/callback-cancelled.json": "e8061b770fd6a651defb7b29cae7351798e2ac8cf71221d4171e82f8c9f54e51",
+    "fixtures/callback-error.json": "b7718c9b393fdfd4a0804dd7855b351e94ae89902fe04d647f41178e8d7adfda",
+    "fixtures/callback-incompatible.json": "39fe582bea07e102921d7fbb9e79b3136c2c6f994b3ae73d91c9cba6dc770cc0",
+    "fixtures/callback-review.json": "6eb2e217f21ed93db06cfe16b0b220910dabadaf6a8aad75c662abc0ad5a9b19"
   }
 }
