@@ -1,12 +1,14 @@
 import type { Tracer } from "@opentelemetry/api";
 import express from "express";
 import type { Logger } from "pino";
+import { serviceContext, type AuthorizeService } from "./service-auth";
 import { requestTelemetry } from "./telemetry";
 
 export interface AppDependencies {
   checkReadiness: () => Promise<unknown>;
   logger: Logger;
   tracer: Tracer;
+  authorizeService?: AuthorizeService;
 }
 
 export function createApp(dependencies: AppDependencies) {
@@ -16,6 +18,16 @@ export function createApp(dependencies: AppDependencies) {
 
   app.get("/health/live", (_request, response) => {
     response.json({ status: "ok" });
+  });
+
+  app.get("/internal/service-context", async (request, response) => {
+    const result = await serviceContext(
+      dependencies.authorizeService,
+      request.headers,
+    );
+    response.set("Cache-Control", "no-store");
+    if (result.status === 401) response.set("WWW-Authenticate", "Bearer");
+    response.status(result.status).json(result.body);
   });
 
   app.get("/health/ready", async (_request, response) => {
