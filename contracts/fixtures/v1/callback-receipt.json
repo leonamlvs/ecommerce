@@ -1,0 +1,8 @@
+{
+  "headers": {
+    "X-Webhook-Timestamp": "1796755200",
+    "X-Webhook-Key-Id": "synthetic-key-01",
+    "X-Webhook-Signature": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "responseStatus": 204
+}

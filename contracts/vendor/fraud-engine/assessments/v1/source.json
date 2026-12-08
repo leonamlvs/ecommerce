@@ -1,0 +1,14 @@
+{
+  "repository": "leonamlvs/fraud-engine",
+  "commit": "fc49ff0b34eb7e675e3a10aafcbaafd7cf3acbea",
+  "version": "1.0.0",
+  "sha256": {
+    "assessments.openapi.json": "d3d069faca06bb6640f383dcaf1aaec1f76f7167a16bb64395f80ae20a1afb74",
+    "assessments.schema.json": "920610e43897ab3732e7d553d3d922adc7cdc79fc258e219dc22e4e7ff797e4f",
+    "fixtures/callback-approve.json": "992cbab5a9f9bd22c4641a707f3ed2fd6c9803d3e1d3019d7b80c03bc4899c5d",
+    "fixtures/callback-cancelled.json": "cf7ff76a0dce3bc1361468aa34f9304650c5b1ed54b1e2a2e82ff76dc70dfbc5",
+    "fixtures/callback-error.json": "8ccf643ad2eb800d7b5248ee6749e79e532cfa04d5796e440eb69d342bc238b7",
+    "fixtures/callback-incompatible.json": "a278c9f77665d4566b68033b19bf887948daefe438d5c3c2e7be99e9a218384a",
+    "fixtures/callback-review.json": "fd511e85e03f1e2559bcbb3ba95411b4b6244ed4c1779b5b71cdf7fdad45e207"
+  }
+}

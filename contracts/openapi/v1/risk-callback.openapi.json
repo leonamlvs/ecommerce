@@ -1,0 +1,155 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "E-commerce Risk Callback Receiver",
+    "version": "1.0.0",
+    "description": "Receiver-only contract. The assessment provider owns the versioned callback body. This contract documents a planned endpoint."
+  },
+  "paths": {
+    "/v1/webhooks/risk": {
+      "post": {
+        "operationId": "receiveRiskResult",
+        "summary": "Receive a signed risk result",
+        "description": "Verify the signature over the timestamp, a literal dot and the exact raw body before persisting. Use a distinct secret per registered integration, a five-minute clock tolerance and constant-time comparison. Retries keep eventId and raw body and sign a fresh timestamp. Authenticate and validate the tenant, session, generation, requestId and order version before applying any decision. A callback may arrive before the assessment POST response. Persist unverifiable valid events for reconciliation without applying a commercial effect.",
+        "security": [
+          {
+            "riskCallbackSignature": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "X-Webhook-Timestamp",
+            "in": "header",
+            "required": true,
+            "description": "UTC Unix time in seconds. Use the literal value in the string to sign.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]{0,11}$"
+            }
+          },
+          {
+            "name": "X-Webhook-Key-Id",
+            "in": "header",
+            "required": true,
+            "description": "Registered key used to look up the integration and its active signature secret.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "maxLength": 128
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "../../vendor/fraud-engine/assessments/v1/assessments.schema.json#/$defs/RiskCallback"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Callback responsibility has been durably persisted, or this is a valid duplicate. The receipt does not imply a commercial effect."
+          },
+          "400": {
+            "description": "Invalid envelope or request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "const": "INVALID_CALLBACK"
+                    }
+                  },
+                  "required": ["code"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unknown key, missing signature, invalid signature or expired timestamp",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "const": "INVALID_SIGNATURE"
+                    }
+                  },
+                  "required": ["code"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated but unauthorized context",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "const": "FORBIDDEN_CONTEXT"
+                    }
+                  },
+                  "required": ["code"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicting event identity or outcome",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "const": "CALLBACK_CONFLICT"
+                    }
+                  },
+                  "required": ["code"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Temporary inability to persist receipt",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "const": "CALLBACK_UNAVAILABLE"
+                    }
+                  },
+                  "required": ["code"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "riskCallbackSignature": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Webhook-Signature",
+        "description": "Lowercase hex HMAC-SHA256 (64 characters) over timestamp + '.' + rawBody."
+      }
+    }
+  }
+}
