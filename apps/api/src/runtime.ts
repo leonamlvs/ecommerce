@@ -3,6 +3,7 @@ import knex from "knex";
 import { Pool } from "pg";
 import pino from "pino";
 import { createServiceAuthorizer } from "./service-auth";
+import { createCheckoutStore } from "./storefront/checkout";
 import { createStorefrontStore } from "./storefront/store";
 import { createTracing } from "./telemetry";
 
@@ -62,6 +63,22 @@ export function createRuntime(env: NodeJS.ProcessEnv) {
     pool: { min: 0, max: 8 },
     acquireConnectionTimeout: 5000,
   });
+  const checkout = createCheckoutStore(database);
+  let expiryTimer: NodeJS.Timeout | undefined;
+  let expiryRun: Promise<unknown> | undefined;
+  function checkExpirations() {
+    expiryRun ??= checkout
+      .expirePending()
+      .catch(() => {
+        logger.warn(
+          { code: "RESERVATION_EXPIRY_FAILED" },
+          "Reservation expiry failed",
+        );
+      })
+      .finally(() => {
+        expiryRun = undefined;
+      });
+  }
   pool.on("error", () => {
     logger.warn(
       { code: "POSTGRES_IDLE_CONNECTION_ERROR" },
@@ -75,8 +92,16 @@ export function createRuntime(env: NodeJS.ProcessEnv) {
     tracer: tracing.tracer,
     authorizeService,
     storefront: createStorefrontStore(database),
+    checkout,
+    startExpiry() {
+      if (expiryTimer) return;
+      expiryTimer = setInterval(checkExpirations, 5000).unref();
+      checkExpirations();
+    },
     checkReadiness: () => pool.query("SELECT 1"),
     async close() {
+      clearInterval(expiryTimer);
+      await expiryRun;
       await Promise.all([pool.end(), database.destroy()]);
       await tracing.provider.shutdown();
     },

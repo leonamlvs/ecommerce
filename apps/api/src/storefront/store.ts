@@ -60,16 +60,17 @@ function catalogRows(trx: Knex.Transaction, scope: ScopeColumns) {
     });
 }
 
-function guestHash(token: string) {
+export function guestHash(token: string) {
   return createHash("sha256").update(token).digest("hex");
 }
 
-async function cartSnapshot(
+export async function cartSnapshot(
   trx: Knex.Transaction,
   scope: ScopeColumns,
   ownerHash: string,
 ): Promise<CartSnapshot> {
   const rows: (CatalogItem & {
+    cartId: string;
     quantity: number;
     published: boolean;
     addedUnitMinor: number;
@@ -88,6 +89,7 @@ async function cartSnapshot(
     .select(
       catalogColumns,
       {
+        cartId: "cart.id",
         quantity: "item.quantity",
         addedUnitMinor: "item.added_unit_minor",
         published: "product.published",
@@ -112,7 +114,24 @@ async function cartSnapshot(
     purchasable: row.published && row.available >= row.quantity,
   }));
   const subtotalMinor = items.reduce((sum, line) => sum + line.lineMinor, 0);
+  const cartId = rows[0]?.cartId ?? null;
+  const quote = cartId
+    ? createHash("sha256")
+        .update(
+          JSON.stringify([
+            cartId,
+            items.map(({ id, quantity, unitMinor }) => [
+              id,
+              quantity,
+              unitMinor,
+            ]),
+          ]),
+        )
+        .digest("hex")
+    : null;
   return {
+    cartId,
+    quote,
     items,
     currency: "BRL",
     subtotalMinor,

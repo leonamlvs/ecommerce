@@ -2,6 +2,7 @@ import type { Tracer } from "@opentelemetry/api";
 import express from "express";
 import type { Logger } from "pino";
 import { serviceContext, type AuthorizeService } from "./service-auth";
+import type { CheckoutStore } from "./storefront/checkout";
 import { storefrontRoutes } from "./storefront/routes";
 import type { StorefrontStore } from "./storefront/store";
 import { requestTelemetry } from "./telemetry";
@@ -12,6 +13,7 @@ export interface AppDependencies {
   tracer: Tracer;
   authorizeService?: AuthorizeService;
   storefront?: StorefrontStore;
+  checkout?: CheckoutStore;
 }
 
 export function createApp(dependencies: AppDependencies) {
@@ -21,7 +23,11 @@ export function createApp(dependencies: AppDependencies) {
   if (dependencies.storefront) {
     app.use(
       "/v1",
-      storefrontRoutes(dependencies.storefront, dependencies.logger),
+      storefrontRoutes(
+        dependencies.storefront,
+        dependencies.logger,
+        dependencies.checkout,
+      ),
     );
   }
 

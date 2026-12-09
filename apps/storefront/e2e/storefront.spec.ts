@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-test("pesquisa, altera o carrinho e revisa o total em BRL", async ({
+test("pesquisa, altera o carrinho e faz um pedido em BRL", async ({
   page,
   browser,
   baseURL,
@@ -46,16 +46,36 @@ test("pesquisa, altera o carrinho e revisa o total em BRL", async ({
   await expect(page.locator(".total dd")).toHaveText(/119,80/);
   await expect(page.getByText(/Nenhuma cobrança/)).toBeVisible();
 
+  await page.getByRole("button", { name: "Fazer pedido" }).click();
+  await expect(page).toHaveURL(/\/orders\/[0-9a-f-]{36}$/);
+  await expect(
+    page.getByRole("heading", { name: "Detalhes do pedido" }),
+  ).toBeVisible();
+  await expect(
+    page.getByText("Pedido recebido. Aguardando o pagamento simulado."),
+  ).toBeVisible();
+  await expect(page.getByText(/119,80/)).toBeVisible();
+  await expect(page.locator("time")).toHaveAttribute("datetime", /Z$/);
+
   const isolated = await browser.newContext({ baseURL });
   try {
     const visitor = await isolated.newPage();
     await visitor.goto("/cart");
     await expect(visitor.getByText("Seu carrinho está vazio.")).toBeVisible();
+    expect((await visitor.goto(page.url()))?.status()).toBe(404);
   } finally {
     await isolated.close();
   }
 
-  await page.getByRole("link", { name: /Voltar ao carrinho/ }).click();
+  await page.getByRole("link", { name: "English" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Order details" }),
+  ).toBeVisible();
+  await page.getByRole("link", { name: /Cart\s*0/ }).click();
+  await expect(page.getByText("Your cart is empty.")).toBeVisible();
+  await page.goto("/?q=Caneca");
+  await page.getByRole("button", { name: "Adicionar Caneca Abrigo" }).click();
+  await page.getByRole("link", { name: /Carrinho\s*1/ }).click();
   await page.getByRole("button", { name: "Remover" }).click();
   await expect(page.getByText("Seu carrinho está vazio.")).toBeVisible();
 });

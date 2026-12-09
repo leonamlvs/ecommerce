@@ -4,7 +4,14 @@ import { randomBytes } from "node:crypto";
 import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { type Language, route, type ShopQuery, shopHref } from "../lib/shop";
-import { cartCookie, changeCart, tokenFromCookie } from "../lib/storefront-api";
+import {
+  cartCookie,
+  changeCart,
+  createOrder,
+  tokenFromCookie,
+  type CheckoutAttempt,
+  type CheckoutIssue,
+} from "../lib/storefront-api";
 
 async function mutate(form: FormData, method: "POST" | "PUT") {
   const sku = form.get("sku");
@@ -51,4 +58,18 @@ export async function addProduct(filters: ShopQuery, form: FormData) {
 
 export async function updateCart(lang: Language, form: FormData) {
   redirect(route("/cart", lang, await mutate(form, "PUT")));
+}
+
+export async function placeOrder(
+  lang: Language,
+  attempt: CheckoutAttempt,
+): Promise<CheckoutIssue> {
+  let result;
+  try {
+    result = await createOrder(attempt);
+  } catch {
+    return "retry";
+  }
+  if ("issue" in result) return result.issue;
+  redirect(route(`/orders/${encodeURIComponent(result.order.orderId)}`, lang));
 }
