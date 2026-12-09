@@ -1,5 +1,5 @@
 import type { Tracer } from "@opentelemetry/api";
-import express from "express";
+import express, { type Router } from "express";
 import type { Logger } from "pino";
 import { serviceContext, type AuthorizeService } from "./service-auth";
 import type { CheckoutStore } from "./storefront/checkout";
@@ -14,12 +14,15 @@ export interface AppDependencies {
   authorizeService?: AuthorizeService;
   storefront?: StorefrontStore;
   checkout?: CheckoutStore;
+  paymentWebhook?: Router;
 }
 
 export function createApp(dependencies: AppDependencies) {
   const app = express();
   app.disable("x-powered-by");
   app.use(requestTelemetry(dependencies.tracer, dependencies.logger));
+  if (dependencies.paymentWebhook)
+    app.use("/v1/webhooks/payments", dependencies.paymentWebhook);
   if (dependencies.storefront) {
     app.use(
       "/v1",

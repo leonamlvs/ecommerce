@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { context, propagation, trace } from "@opentelemetry/api";
 import type { Knex } from "knex";
 import { runIdempotent } from "../persistence/idempotency";
 import {
@@ -6,6 +7,7 @@ import {
   type ScopeColumns,
 } from "../persistence/operation-scope";
 import { enqueueOutbox } from "../persistence/transactional-messaging";
+import { finishReservation } from "./reservations";
 import { cartSnapshot, guestHash, StorefrontProblem } from "./store";
 import type { CheckoutRequest, OrderView } from "./types";
 
@@ -52,7 +54,7 @@ async function reserveStock(
   );
 }
 
-export function createCheckoutStore(db: Knex) {
+export function createCheckoutStore(db: Knex, standalonePayments = false) {
   return {
     place(
       token: string,
@@ -109,6 +111,7 @@ export function createCheckoutStore(db: Knex) {
           const now = timestamp.rows[0]?.now;
           if (!now) throw new Error("Database clock unavailable");
           const orderId = randomUUID();
+          trace.getActiveSpan()?.setAttribute("order.id", orderId);
           const reservationExpiresAt = new Date(now.getTime() + 30 * minute);
           const order = { ...scope, order_id: orderId };
           await trx("orders").insert({
@@ -117,6 +120,9 @@ export function createCheckoutStore(db: Knex) {
             cart_id: cartId,
             shipping_address_id: shippingAddressId,
             state: "PENDING",
+            risk_state: standalonePayments ? "NOT_REQUIRED" : "PENDING",
+            risk_reason: standalonePayments ? "STANDALONE_MODE" : null,
+            payment_next_at: standalonePayments ? now : null,
             currency: snapshot.currency,
             subtotal_minor: snapshot.subtotalMinor,
             shipping_minor: snapshot.shippingMinor,
@@ -156,6 +162,8 @@ export function createCheckoutStore(db: Knex) {
             amount_minor: snapshot.totalMinor,
             currency: snapshot.currency,
           });
+          const traceHeaders: Record<string, string> = {};
+          propagation.inject(context.active(), traceHeaders);
           await enqueueOutbox(trx, scope, {
             messageId: randomUUID(),
             type: "payment.process",
@@ -163,6 +171,7 @@ export function createCheckoutStore(db: Knex) {
             aggregateId: orderId,
             aggregateVersion: 1,
             correlationId: orderId,
+            traceparent: traceHeaders.traceparent,
             payload: { orderId },
             destinations: ["ec.payment.process.v1"],
           });
@@ -217,49 +226,39 @@ export function createCheckoutStore(db: Knex) {
           checkoutScope,
           async (trx, scope) => {
             const order = await trx("orders")
-              .where({ ...scope, state: "PENDING" })
-              .whereRaw("reservation_expires_at <= statement_timestamp()")
+              .where(scope)
+              .andWhere(function () {
+                this.where("state", "PENDING")
+                  .whereRaw("reservation_expires_at <= statement_timestamp()")
+                  .orWhere(function () {
+                    this.where("state", "CAPTURE_PENDING").whereRaw(
+                      "capture_deadline <= statement_timestamp()",
+                    );
+                  });
+              })
               .orderBy(["reservation_expires_at", "id"])
               .forUpdate()
               .skipLocked()
-              .first<{ id: string }>("id");
+              .first<{ id: string; risk_state: string }>("id", "risk_state");
             if (!order) return false;
             const identity = { ...scope, order_id: order.id };
-            const active = trx("reservation").where({
-              ...identity,
-              state: "ACTIVE",
-            });
-            const lines = await active
-              .clone()
-              .select<ReservedLine[]>("sku_id", "quantity")
-              .orderBy("sku_id")
-              .forUpdate();
-            if (!lines.length)
-              throw new Error("Pending order has no active reservations");
-            for (const line of lines) {
-              const affected = await trx("inventory")
-                .where({ ...scope, sku_id: line.sku_id })
-                .where("reserved", ">=", line.quantity)
-                .decrement("reserved", line.quantity);
-              if (affected !== 1)
-                throw new Error("Reserved inventory is inconsistent");
+            await finishReservation(trx, scope, order.id, "EXPIRE");
+            const reconcile = order.risk_state === "NOT_REQUIRED";
+            if (!reconcile) {
+              const payment = await trx("payment")
+                .where({ ...identity, state: "PENDING", paid_minor: 0 })
+                .update({ state: "CANCELLED" });
+              if (payment !== 1)
+                throw new Error("Expired payment requires reconciliation");
             }
-
-            // This phase has no provider calls. Any other payment state must be reconciled before cancellation.
-            const payment = await trx("payment")
-              .where({ ...identity, state: "PENDING", paid_minor: 0 })
-              .update({ state: "CANCELLED" });
-            if (payment !== 1)
-              throw new Error("Expired payment requires reconciliation");
-            await active.update({ state: "EXPIRED" });
-            await trx("stock_movement").insert(
-              lines.map((line) => ({ ...identity, ...line, kind: "EXPIRE" })),
-            );
             await trx("orders")
               .where({ ...scope, id: order.id })
               .update({
-                state: "CANCELLED",
-                cancelled_at: trx.raw("clock_timestamp()"),
+                state: reconcile ? "CANCELLATION_PENDING" : "CANCELLED",
+                cancelled_at: reconcile ? null : trx.raw("clock_timestamp()"),
+                payment_next_at: reconcile
+                  ? trx.raw("clock_timestamp()")
+                  : null,
               });
             await enqueueOutbox(trx, scope, {
               messageId: randomUUID(),

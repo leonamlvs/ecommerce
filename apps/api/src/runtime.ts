@@ -2,6 +2,9 @@ import { ConsoleSpanExporter } from "@opentelemetry/sdk-trace-base";
 import knex from "knex";
 import { Pool } from "pg";
 import pino from "pino";
+import { createPaymentProcessor } from "./payments/processing";
+import { createCardSimulator } from "./payments/simulator";
+import { createPaymentWebhook } from "./payments/webhook";
 import { createServiceAuthorizer } from "./service-auth";
 import { createCheckoutStore } from "./storefront/checkout";
 import { createStorefrontStore } from "./storefront/store";
@@ -39,6 +42,16 @@ export function createPool(databaseUrl: string) {
 
 export function createRuntime(env: NodeJS.ProcessEnv) {
   const config = loadConfig(env);
+  const standalone = env.PAYMENT_MODE === "standalone";
+  const webhookKey = env.SYNTHETIC_WEBHOOK_SECRET;
+  if (
+    (env.PAYMENT_MODE !== undefined && !standalone) ||
+    (standalone && (!webhookKey || !/^[a-fA-F0-9]{64}$/.test(webhookKey)))
+  ) {
+    throw new Error(
+      "Standalone payment mode requires a 32-byte hexadecimal webhook secret",
+    );
+  }
   const authorizeService = createServiceAuthorizer(env, serviceName);
   const logger = pino({
     base: {
@@ -63,21 +76,43 @@ export function createRuntime(env: NodeJS.ProcessEnv) {
     pool: { min: 0, max: 8 },
     acquireConnectionTimeout: 5000,
   });
-  const checkout = createCheckoutStore(database);
+  const checkout = createCheckoutStore(database, standalone);
+  const payments = standalone
+    ? createPaymentProcessor(database, createCardSimulator(database))
+    : undefined;
+  const paymentWebhook =
+    standalone && webhookKey
+      ? createPaymentWebhook(database, Buffer.from(webhookKey, "hex"), logger)
+      : undefined;
   let expiryTimer: NodeJS.Timeout | undefined;
   let expiryRun: Promise<unknown> | undefined;
-  function checkExpirations() {
-    expiryRun ??= checkout
-      .expirePending()
-      .catch(() => {
+  async function processCheckout() {
+    await checkout.expirePending().catch(() => {
+      logger.warn(
+        { code: "RESERVATION_EXPIRY_FAILED" },
+        "Reservation expiry failed",
+      );
+    });
+    if (payments) {
+      try {
+        const failed = await payments.poll();
+        if (failed)
+          logger.warn(
+            { code: "PAYMENT_RECONCILIATION_PENDING", count: failed },
+            "Payment reconciliation will retry",
+          );
+      } catch {
         logger.warn(
-          { code: "RESERVATION_EXPIRY_FAILED" },
-          "Reservation expiry failed",
+          { code: "PAYMENT_SWEEP_FAILED" },
+          "Payment recovery sweep failed",
         );
-      })
-      .finally(() => {
-        expiryRun = undefined;
-      });
+      }
+    }
+  }
+  function checkExpirations() {
+    expiryRun ??= processCheckout().finally(() => {
+      expiryRun = undefined;
+    });
   }
   pool.on("error", () => {
     logger.warn(
@@ -93,6 +128,7 @@ export function createRuntime(env: NodeJS.ProcessEnv) {
     authorizeService,
     storefront: createStorefrontStore(database),
     checkout,
+    ...(paymentWebhook ? { paymentWebhook } : {}),
     startExpiry() {
       if (expiryTimer) return;
       expiryTimer = setInterval(checkExpirations, 5000).unref();
