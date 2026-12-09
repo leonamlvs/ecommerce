@@ -26,20 +26,24 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: npx --no-install playwright install --only-shell chromium
-      - name: Test persistence, storefront and readiness with PostgreSQL
+      - name: Test PostgreSQL, RabbitMQ and storefront
         run: |
           set -euo pipefail
           export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
           export DATABASE_URL="postgresql://ecommerce:${POSTGRES_PASSWORD}@127.0.0.1:5541/ecommerce"
+          export RABBITMQ_PASSWORD="$(openssl rand -hex 24)"
+          export RABBITMQ_URL="amqp://ecommerce_worker:${RABBITMQ_PASSWORD}@127.0.0.1:5673/ecommerce"
           cleanup() {
-            if [[ -n "${api_pid:-}" ]]; then
-              kill -TERM "$api_pid" 2>/dev/null || true
-              wait "$api_pid" || true
-            fi
-            docker compose down --volumes
+            for pid in "${api_pid:-}" "${worker_pid:-}"; do
+              if [[ -n "$pid" ]]; then
+                kill -TERM "$pid" 2>/dev/null || true
+                wait "$pid" || true
+              fi
+            done
+            docker compose --profile messaging down --volumes
           }
           trap cleanup EXIT
-          docker compose up -d --wait --wait-timeout 60 postgres
+          docker compose up -d --wait --wait-timeout 90 postgres rabbitmq
           export MIGRATION_DATABASE_URL="$DATABASE_URL"
           npm run db:migrate
           npm run db:migrate
@@ -49,13 +53,43 @@ jobs:
           STOREFRONT_TEST_DATABASE_URL="$DATABASE_URL" npm run test:storefront
           STOREFRONT_TEST_DATABASE_URL="$DATABASE_URL" npm run test:checkout
           STOREFRONT_TEST_DATABASE_URL="$DATABASE_URL" npm run test:payments
+          STOREFRONT_TEST_DATABASE_URL="$DATABASE_URL" RABBITMQ_TEST_URL="$RABBITMQ_URL" npm run test:rabbitmq
           npm run test:integration
           export PAYMENT_MODE=standalone
+          export PAYMENT_TRANSPORT=rabbitmq
           export SYNTHETIC_WEBHOOK_SECRET="$(openssl rand -hex 32)"
+          node apps/api/dist/payments/worker.js &
+          worker_pid=$!
           node apps/api/dist/main.js &
           api_pid=$!
           curl --fail --silent --show-error --retry 8 --retry-connrefused \
             --retry-delay 1 --max-time 3 http://127.0.0.1:3001/health/ready
           npm run test:browser
+          node <<'JS'
+          const assert = require("node:assert/strict");
+          const { Client } = require("pg");
+          (async () => {
+            const db = new Client({ connectionString: process.env.DATABASE_URL });
+            await db.connect();
+            try {
+              const result = await db.query(`
+                SELECT EXISTS (
+                  SELECT 1 FROM inbox i
+                  JOIN outbox o USING (session_id, generation, message_id)
+                  JOIN orders r ON r.session_id = o.session_id AND r.generation = o.generation AND r.id = o.aggregate_id
+                  JOIN outbox_delivery d USING (message_id)
+                  WHERE i.consumer_id = 'ec.payment.worker.v1' AND o.type = 'payment.process'
+                    AND d.destination = 'ec.payment.process.v1' AND d.status = 'CONFIRMED' AND r.state = 'CONFIRMED'
+                ) AS delivered
+              `);
+              assert.equal(result.rows[0].delivered, true, "Browser purchase must be delivered through RabbitMQ");
+            } finally {
+              await db.end();
+            }
+          })().catch((error) => {
+            console.error(error);
+            process.exitCode = 1;
+          });
+          JS
       - name: Test local OIDC with Keycloak
         run: bash scripts/check-local-identity.sh

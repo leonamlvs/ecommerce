@@ -54,7 +54,11 @@ async function reserveStock(
   );
 }
 
-export function createCheckoutStore(db: Knex, standalonePayments = false) {
+export function createCheckoutStore(
+  db: Knex,
+  standalonePayments = false,
+  transport: "database" | "rabbitmq" = "database",
+) {
   return {
     place(
       token: string,
@@ -113,6 +117,8 @@ export function createCheckoutStore(db: Knex, standalonePayments = false) {
           const orderId = randomUUID();
           trace.getActiveSpan()?.setAttribute("order.id", orderId);
           const reservationExpiresAt = new Date(now.getTime() + 30 * minute);
+          const recoveryAt =
+            transport === "rabbitmq" ? new Date(now.getTime() + 15_000) : now;
           const order = { ...scope, order_id: orderId };
           await trx("orders").insert({
             ...scope,
@@ -122,7 +128,7 @@ export function createCheckoutStore(db: Knex, standalonePayments = false) {
             state: "PENDING",
             risk_state: standalonePayments ? "NOT_REQUIRED" : "PENDING",
             risk_reason: standalonePayments ? "STANDALONE_MODE" : null,
-            payment_next_at: standalonePayments ? now : null,
+            payment_next_at: standalonePayments ? recoveryAt : null,
             currency: snapshot.currency,
             subtotal_minor: snapshot.subtotalMinor,
             shipping_minor: snapshot.shippingMinor,

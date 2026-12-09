@@ -40,9 +40,25 @@ export function createPool(databaseUrl: string) {
   });
 }
 
+export function createDatabase(databaseUrl: string) {
+  return knex({
+    client: "pg",
+    connection: { connectionString: databaseUrl, statement_timeout: 5000 },
+    pool: { min: 0, max: 8 },
+    acquireConnectionTimeout: 5000,
+  });
+}
+
 export function createRuntime(env: NodeJS.ProcessEnv) {
   const config = loadConfig(env);
   const standalone = env.PAYMENT_MODE === "standalone";
+  const transport = env.PAYMENT_TRANSPORT ?? "database";
+  if (
+    (transport !== "database" && transport !== "rabbitmq") ||
+    (transport === "rabbitmq" && !standalone)
+  ) {
+    throw new Error("RabbitMQ payment transport requires standalone mode");
+  }
   const webhookKey = env.SYNTHETIC_WEBHOOK_SECRET;
   if (
     (env.PAYMENT_MODE !== undefined && !standalone) ||
@@ -67,16 +83,8 @@ export function createRuntime(env: NodeJS.ProcessEnv) {
       : undefined;
   const tracing = createTracing(serviceName, exporter);
   const pool = createPool(config.databaseUrl);
-  const database = knex({
-    client: "pg",
-    connection: {
-      connectionString: config.databaseUrl,
-      statement_timeout: 5000,
-    },
-    pool: { min: 0, max: 8 },
-    acquireConnectionTimeout: 5000,
-  });
-  const checkout = createCheckoutStore(database, standalone);
+  const database = createDatabase(config.databaseUrl);
+  const checkout = createCheckoutStore(database, standalone, transport);
   const payments = standalone
     ? createPaymentProcessor(database, createCardSimulator(database))
     : undefined;
