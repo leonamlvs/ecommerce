@@ -22,6 +22,7 @@
     "test:session": "vitest run apps/api/test/demo-session.integration.test.ts",
     "test:idempotency": "vitest run apps/api/test/idempotency.integration.test.ts",
     "test:messaging": "vitest run apps/api/test/transactional-messaging.integration.test.ts",
+    "test:rabbitmq": "vitest run apps/api/test/rabbitmq.integration.test.ts",
     "test:storefront": "vitest run apps/api/test/storefront.integration.test.ts",
     "test:checkout": "vitest run apps/api/test/checkout.integration.test.ts",
     "test:payments": "vitest run apps/api/test/payments.integration.test.ts",
@@ -30,7 +31,8 @@
     "start:storefront": "npm run start --workspace @ecommerce/storefront",
     "test:identity": "node --test scripts/identity-smoke.mjs",
     "test:service-auth": "vitest run apps/api/test/service-auth.integration.test.ts",
-    "start": "node --env-file-if-exists=.env apps/api/dist/main.js"
+    "start": "node --env-file-if-exists=.env apps/api/dist/main.js",
+    "start:payments-worker": "node --env-file-if-exists=.env apps/api/dist/payments/worker.js"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
