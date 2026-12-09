@@ -1,0 +1,86 @@
+import { expect, test } from "@playwright/test";
+
+test("pesquisa, altera o carrinho e revisa o total em BRL", async ({
+  page,
+  browser,
+  baseURL,
+}) => {
+  await page.goto("/");
+  await expect(
+    page.getByRole("heading", { name: "Equipamentos para trilha." }),
+  ).toBeVisible();
+  await page.getByRole("link", { name: /Próxima/ }).click();
+  await expect(page.getByText("Página 2")).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Mochila Serra 18 L" }),
+  ).toBeVisible();
+  await page.getByRole("searchbox", { name: "Buscar produtos" }).fill("Caneca");
+  await page.getByRole("button", { name: "Buscar", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "Caneca Abrigo" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Garrafa Cume 750 mL" }),
+  ).toHaveCount(0);
+  await page.getByRole("button", { name: "Adicionar Caneca Abrigo" }).click();
+  await expect(page.getByRole("status")).toHaveText(
+    "Produto adicionado ao carrinho.",
+  );
+  expect(
+    (await page.context().cookies()).find(
+      ({ name }) => name === "terreno_cart",
+    ),
+  ).toMatchObject({ httpOnly: true, sameSite: "Lax" });
+  await page.getByRole("link", { name: /Carrinho\s*1/ }).click();
+  await page.getByRole("spinbutton", { name: "Quantidade" }).fill("2");
+  await page.getByRole("button", { name: "Atualizar" }).click();
+  await expect(page.getByRole("status")).toHaveText("Quantidade atualizada.");
+  await page.reload();
+  await expect(
+    page.getByRole("spinbutton", { name: "Quantidade" }),
+  ).toHaveValue("2");
+  await page.getByRole("link", { name: /Revisar pedido/ }).click();
+  await expect(
+    page.getByRole("heading", { name: "Revisão do pedido" }),
+  ).toBeVisible();
+  await expect(page.locator(".total dd")).toHaveText(/119,80/);
+  await expect(page.getByText(/Nenhuma cobrança/)).toBeVisible();
+
+  const isolated = await browser.newContext({ baseURL });
+  try {
+    const visitor = await isolated.newPage();
+    await visitor.goto("/cart");
+    await expect(visitor.getByText("Seu carrinho está vazio.")).toBeVisible();
+  } finally {
+    await isolated.close();
+  }
+
+  await page.getByRole("link", { name: /Voltar ao carrinho/ }).click();
+  await page.getByRole("button", { name: "Remover" }).click();
+  await expect(page.getByText("Seu carrinho está vazio.")).toBeVisible();
+});
+
+test("mobile catalog responds to category, availability and language controls", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  await page.getByRole("link", { name: "Acessórios" }).click();
+  await expect(page.getByRole("button", { name: "Esgotado" })).toBeDisabled();
+  await page.getByText("Mais filtros").click();
+  await page.getByLabel("Só em estoque").check();
+  await page.getByRole("button", { name: "Buscar", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "Lanterna Vaga-lume" }),
+  ).toHaveCount(0);
+  await page.getByRole("link", { name: "English" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Hiking gear." }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Horizonte Sun Hat" }),
+  ).toBeVisible();
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(390);
+});

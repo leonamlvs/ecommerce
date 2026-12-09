@@ -11,6 +11,8 @@ jobs:
   standalone:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -23,7 +25,8 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
-      - name: Test persistence and readiness with PostgreSQL
+      - run: npx --no-install playwright install --only-shell chromium
+      - name: Test persistence, storefront and readiness with PostgreSQL
         run: |
           set -euo pipefail
           export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
@@ -43,10 +46,12 @@ jobs:
           SESSION_TEST_DATABASE_URL="$DATABASE_URL" npm run test:session
           IDEMPOTENCY_TEST_DATABASE_URL="$DATABASE_URL" npm run test:idempotency
           MESSAGING_TEST_DATABASE_URL="$DATABASE_URL" npm run test:messaging
+          STOREFRONT_TEST_DATABASE_URL="$DATABASE_URL" npm run test:storefront
           npm run test:integration
           node apps/api/dist/main.js &
           api_pid=$!
           curl --fail --silent --show-error --retry 8 --retry-connrefused \
             --retry-delay 1 --max-time 3 http://127.0.0.1:3001/health/ready
+          npm run test:browser
       - name: Test local OIDC with Keycloak
         run: bash scripts/check-local-identity.sh

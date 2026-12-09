@@ -2,6 +2,8 @@ import type { Tracer } from "@opentelemetry/api";
 import express from "express";
 import type { Logger } from "pino";
 import { serviceContext, type AuthorizeService } from "./service-auth";
+import { storefrontRoutes } from "./storefront/routes";
+import type { StorefrontStore } from "./storefront/store";
 import { requestTelemetry } from "./telemetry";
 
 export interface AppDependencies {
@@ -9,12 +11,19 @@ export interface AppDependencies {
   logger: Logger;
   tracer: Tracer;
   authorizeService?: AuthorizeService;
+  storefront?: StorefrontStore;
 }
 
 export function createApp(dependencies: AppDependencies) {
   const app = express();
   app.disable("x-powered-by");
   app.use(requestTelemetry(dependencies.tracer, dependencies.logger));
+  if (dependencies.storefront) {
+    app.use(
+      "/v1",
+      storefrontRoutes(dependencies.storefront, dependencies.logger),
+    );
+  }
 
   app.get("/health/live", (_request, response) => {
     response.json({ status: "ok" });
