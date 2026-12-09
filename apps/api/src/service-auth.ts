@@ -9,7 +9,11 @@ type ServiceContext = { integrationId: string; tenantId: string };
 type Grant = ServiceContext & { clientId: string; subject: string };
 
 type Decision =
-  | { status: 200; body: ServiceContext }
+  | {
+      status: 200;
+      body: ServiceContext;
+      identity: { subject: string; clientId: string };
+    }
   | { status: 401 | 403 | 404 | 503; body: { error: string } };
 
 type AuthorizeService = (token: string) => Promise<Decision>;
@@ -55,6 +59,7 @@ async function readGrants(file: string): Promise<Grant[]> {
 export function createServiceAuthorizer(
   env: NodeJS.ProcessEnv,
   audience: string,
+  requiredScope = scope,
 ): AuthorizeService | undefined {
   const issuer = env.SERVICE_AUTH_ISSUER;
   const grantsFile = env.SERVICE_AUTH_GRANTS_FILE;
@@ -124,7 +129,7 @@ export function createServiceAuthorizer(
 
       if (
         typeof claims.scope !== "string" ||
-        !claims.scope.split(" ").includes(scope)
+        !claims.scope.split(" ").includes(requiredScope)
       ) {
         return forbidden;
       }
@@ -136,6 +141,7 @@ export function createServiceAuthorizer(
       return {
         status: 200,
         body: { integrationId: grant.integrationId, tenantId: grant.tenantId },
+        identity: { subject: grant.subject, clientId: grant.clientId },
       };
     } catch {
       return unavailable;

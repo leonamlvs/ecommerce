@@ -16,7 +16,7 @@ function invalid() {
   return new StorefrontProblem(400, "INVALID_INPUT");
 }
 
-function inputNumber(value: unknown, min: number, max: number) {
+export function inputNumber(value: unknown, min: number, max: number) {
   if (typeof value !== "string" || !/^\d+$/.test(value)) throw invalid();
   const number = Number(value);
   if (!Number.isSafeInteger(number) || number < min || number > max)
@@ -24,7 +24,7 @@ function inputNumber(value: unknown, min: number, max: number) {
   return number;
 }
 
-function catalogQuery(query: Request["query"]): CatalogQuery {
+export function catalogQuery(query: Request["query"]): CatalogQuery {
   const {
     q = "",
     category,
@@ -70,7 +70,7 @@ function guestToken(req: Request) {
   return token;
 }
 
-function payloadQuantity(body: unknown, minimum: number) {
+export function payloadQuantity(body: unknown, minimum: number) {
   if (
     typeof body !== "object" ||
     body === null ||

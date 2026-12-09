@@ -5,6 +5,7 @@ const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 export type DemoGeneration = Readonly<{
   sessionId: string;
   generation: number;
+  ownerHash?: string;
 }>;
 
 export class DemoGenerationUnavailable extends Error {
@@ -19,7 +20,7 @@ export async function withReadyDemoGeneration<Result>(
   scope: DemoGeneration,
   effect: (transaction: Knex.Transaction) => Promise<Result>,
 ): Promise<Result> {
-  const { sessionId, generation } = scope;
+  const { sessionId, generation, ownerHash } = scope;
   if (
     !uuid.test(sessionId) ||
     !Number.isSafeInteger(generation) ||
@@ -31,7 +32,10 @@ export async function withReadyDemoGeneration<Result>(
   return db.transaction(
     async (transaction) => {
       const session = await transaction("demo_session_local")
-        .where({ session_id: sessionId })
+        .where({
+          session_id: sessionId,
+          ...(ownerHash === undefined ? {} : { local_owner_hash: ownerHash }),
+        })
         .forShare()
         .first("session_id");
       if (!session) throw new DemoGenerationUnavailable();

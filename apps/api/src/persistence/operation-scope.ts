@@ -27,7 +27,7 @@ export function withOperationScope<Result>(
 
   const sessionId = scope.sessionId.toLowerCase();
   const { generation } = scope;
-  return withReadyDemoGeneration(db, { sessionId, generation }, (transaction) =>
+  return withReadyDemoGeneration(db, { ...scope, sessionId }, (transaction) =>
     effect(transaction, { session_id: sessionId, generation }),
   );
 }
