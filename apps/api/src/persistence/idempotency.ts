@@ -1,10 +1,12 @@
 import type { Knex } from "knex";
-import { type DemoGeneration, withReadyDemoGeneration } from "./demo-session";
-
-const standaloneSession = "00000000-0000-0000-0000-000000000000";
+import {
+  type OperationScope,
+  type ScopedEffect,
+  withOperationScope,
+} from "./operation-scope";
 
 type IdempotentRequest = Readonly<{
-  scope: DemoGeneration | "standalone";
+  scope: OperationScope;
   actorId: string;
   operation: string;
   key: string;
@@ -30,21 +32,9 @@ export class IdempotencyConflict extends Error {
 export async function runIdempotent(
   db: Knex,
   request: IdempotentRequest,
-  effect: (transaction: Knex.Transaction) => Promise<StoredResponse>,
+  effect: ScopedEffect<StoredResponse>,
 ): Promise<StoredResponse> {
   const { scope, operation, actorId, key, canonicalHash, expiresAt } = request;
-  const sessionId =
-    scope === "standalone" ? standaloneSession : scope.sessionId.toLowerCase();
-  const generation = scope === "standalone" ? 0 : scope.generation;
-  const identity = {
-    session_id: sessionId,
-    generation,
-    operation,
-    actor_id: actorId,
-    key,
-  };
-  type IdempotencyRecord = StoredResponse &
-    typeof identity & { canonical_hash: string; expires_at: Date };
   const fields = [
     { value: operation, maxBytes: 64 },
     { value: actorId, maxBytes: 255 },
@@ -64,12 +54,15 @@ export async function runIdempotent(
     throw new TypeError("Invalid idempotency request");
   }
 
-  async function execute(transaction: Knex.Transaction) {
+  return withOperationScope(db, scope, async (transaction, scopeColumns) => {
+    const identity = { ...scopeColumns, operation, actor_id: actorId, key };
+    type IdempotencyRecord = StoredResponse &
+      typeof identity & { canonical_hash: string; expires_at: Date };
     // Serialize the identity before running the effect. A hash collision only adds
     // contention because the primary key and lookup still use the full identity.
     const lockKey = JSON.stringify([
-      sessionId,
-      generation,
+      scopeColumns.session_id,
+      scopeColumns.generation,
       operation,
       actorId,
       key,
@@ -92,8 +85,10 @@ export async function runIdempotent(
       return response;
     }
 
-    const { response_status, response_body, resource_id } =
-      await effect(transaction);
+    const { response_status, response_body, resource_id } = await effect(
+      transaction,
+      scopeColumns,
+    );
     const [stored] = await transaction<IdempotencyRecord>("idempotency_record")
       .insert({
         ...identity,
@@ -106,10 +101,5 @@ export async function runIdempotent(
       .returning(responseColumns);
     if (!stored) throw new Error("Could not persist idempotency response");
     return stored;
-  }
-
-  if (scope === "standalone") {
-    return db.transaction(execute, { isolationLevel: "read committed" });
-  }
-  return withReadyDemoGeneration(db, { sessionId, generation }, execute);
+  });
 }

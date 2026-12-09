@@ -42,6 +42,7 @@ jobs:
           npm run db:migrate
           SESSION_TEST_DATABASE_URL="$DATABASE_URL" npm run test:session
           IDEMPOTENCY_TEST_DATABASE_URL="$DATABASE_URL" npm run test:idempotency
+          MESSAGING_TEST_DATABASE_URL="$DATABASE_URL" npm run test:messaging
           npm run test:integration
           node apps/api/dist/main.js &
           api_pid=$!
