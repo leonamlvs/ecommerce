@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { brl, copy, language, type Query, route } from "../../../lib/shop";
 import { readCart, readOrder } from "../../../lib/storefront-api";
 import { Header } from "../../components";
+import { RefreshOrder } from "./refresh-order";
 
 export default async function OrderPage({
   params,
@@ -17,7 +18,16 @@ export default async function OrderPage({
   const order = await readOrder(orderId);
   if (!order) notFound();
   const cart = await readCart();
-  const pending = order.status === "PENDING";
+  const message = {
+    PENDING: t.orderPending,
+    CAPTURE_PENDING: t.orderCapturing,
+    CONFIRMED: t.orderConfirmed,
+    CANCELLATION_PENDING: t.orderCancelling,
+    CANCELLED: t.orderCancelled,
+  }[order.status];
+  const reserved =
+    order.status === "PENDING" || order.status === "CAPTURE_PENDING";
+  const pending = reserved || order.status === "CANCELLATION_PENDING";
   const locale = lang === "pt" ? "pt-BR" : "en";
   const deadline = new Intl.DateTimeFormat(locale, {
     dateStyle: "short",
@@ -37,13 +47,13 @@ export default async function OrderPage({
       <main className="shell purchase" id="main" lang={locale}>
         <h1>{t.orderTitle}</h1>
         <section className="summary order-details">
-          <p>{pending ? t.orderPending : t.orderCancelled}</p>
+          <p role="status">{message}</p>
           <dl>
             <dt>{t.orderNumber}</dt>
             <dd>{order.orderId}</dd>
             <dt>{t.total}</dt>
             <dd>{brl(order.totalMinor, lang)}</dd>
-            {pending && (
+            {reserved && (
               <>
                 <dt>{t.reservationUntil}</dt>
                 <dd>
@@ -52,6 +62,7 @@ export default async function OrderPage({
               </>
             )}
           </dl>
+          {pending && <RefreshOrder label={t.refreshOrder} />}
           <Link className="back" href={route("/", lang)}>
             ← {t.back}
           </Link>

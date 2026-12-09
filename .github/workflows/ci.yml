@@ -48,7 +48,10 @@ jobs:
           MESSAGING_TEST_DATABASE_URL="$DATABASE_URL" npm run test:messaging
           STOREFRONT_TEST_DATABASE_URL="$DATABASE_URL" npm run test:storefront
           STOREFRONT_TEST_DATABASE_URL="$DATABASE_URL" npm run test:checkout
+          STOREFRONT_TEST_DATABASE_URL="$DATABASE_URL" npm run test:payments
           npm run test:integration
+          export PAYMENT_MODE=standalone
+          export SYNTHETIC_WEBHOOK_SECRET="$(openssl rand -hex 32)"
           node apps/api/dist/main.js &
           api_pid=$!
           curl --fail --silent --show-error --retry 8 --retry-connrefused \

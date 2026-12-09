@@ -611,6 +611,9 @@ select {
   margin: 4px 0 14px;
   overflow-wrap: anywhere;
 }
+.order-details .button {
+  margin-right: 16px;
+}
 .wide {
   width: 100%;
 }

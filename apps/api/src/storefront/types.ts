@@ -58,7 +58,12 @@ export type CheckoutRequest = {
 
 export type OrderView = {
   orderId: string;
-  status: "PENDING" | "CANCELLED";
+  status:
+    | "PENDING"
+    | "CAPTURE_PENDING"
+    | "CONFIRMED"
+    | "CANCELLATION_PENDING"
+    | "CANCELLED";
   currency: "BRL";
   totalMinor: number;
   reservationExpiresAt: string;

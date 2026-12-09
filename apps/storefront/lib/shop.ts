@@ -140,7 +140,7 @@ export const copy = {
     stockChanged: "Quantidade indisponível. Ajuste ou remova o item.",
     cannotReview: "Revise os itens para continuar.",
     reviewHint:
-      "Resumo da compra simulada. Nenhuma cobrança será feita nesta etapa.",
+      "Compra com cartão sintético. Nenhuma cobrança real será feita.",
     placeOrder: "Fazer pedido",
     placingOrder: "Registrando pedido…",
     reviewChanged: "O carrinho mudou ou a reserva ficou indisponível.",
@@ -149,7 +149,12 @@ export const copy = {
     orderTitle: "Detalhes do pedido",
     orderNumber: "Número do pedido",
     orderPending: "Pedido recebido. Aguardando o pagamento simulado.",
-    orderCancelled: "Pedido cancelado. O prazo da reserva venceu.",
+    orderCapturing: "Processando o pagamento simulado.",
+    orderConfirmed: "Pedido confirmado. Pagamento simulado concluído.",
+    orderCancelling:
+      "Cancelamento em andamento. Estamos verificando o pagamento simulado.",
+    orderCancelled: "Pedido cancelado.",
+    refreshOrder: "Atualizar status",
     reservationUntil: "Reserva válida até (horário de Brasília)",
     notice: {
       added: "Produto adicionado ao carrinho.",
@@ -209,7 +214,7 @@ export const copy = {
     stockChanged: "Quantity unavailable. Adjust or remove the item.",
     cannotReview: "Review the items before continuing.",
     reviewHint:
-      "Simulated purchase summary. You won't be charged at this step.",
+      "Simulated checkout with a synthetic card. No real charges will be made.",
     placeOrder: "Place order",
     placingOrder: "Placing order…",
     reviewChanged:
@@ -219,7 +224,12 @@ export const copy = {
     orderTitle: "Order details",
     orderNumber: "Order number",
     orderPending: "Order received. Awaiting simulated payment.",
-    orderCancelled: "Order cancelled. The reservation expired.",
+    orderCapturing: "Processing the simulated payment.",
+    orderConfirmed: "Order confirmed. Simulated payment completed.",
+    orderCancelling:
+      "Cancellation in progress. We are checking the simulated payment.",
+    orderCancelled: "Order cancelled.",
+    refreshOrder: "Refresh status",
     reservationUntil: "Reserved until (Brasília time)",
     notice: {
       added: "Item added to your cart.",

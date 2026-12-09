@@ -51,11 +51,18 @@ test("pesquisa, altera o carrinho e faz um pedido em BRL", async ({
   await expect(
     page.getByRole("heading", { name: "Detalhes do pedido" }),
   ).toBeVisible();
-  await expect(
-    page.getByText("Pedido recebido. Aguardando o pagamento simulado."),
-  ).toBeVisible();
+  if (process.env.PAYMENT_MODE === "standalone") {
+    await expect(page.getByRole("status")).toHaveText(
+      "Pedido confirmado. Pagamento simulado concluído.",
+      { timeout: 20_000 },
+    );
+  } else {
+    await expect(page.getByRole("status")).toHaveText(
+      "Pedido recebido. Aguardando o pagamento simulado.",
+    );
+    await expect(page.locator("time")).toHaveAttribute("datetime", /Z$/);
+  }
   await expect(page.getByText(/119,80/)).toBeVisible();
-  await expect(page.locator("time")).toHaveAttribute("datetime", /Z$/);
 
   const isolated = await browser.newContext({ baseURL });
   try {
@@ -71,6 +78,11 @@ test("pesquisa, altera o carrinho e faz um pedido em BRL", async ({
   await expect(
     page.getByRole("heading", { name: "Order details" }),
   ).toBeVisible();
+  if (process.env.PAYMENT_MODE === "standalone") {
+    await expect(page.getByRole("status")).toHaveText(
+      "Order confirmed. Simulated payment completed.",
+    );
+  }
   await page.getByRole("link", { name: /Cart\s*0/ }).click();
   await expect(page.getByText("Your cart is empty.")).toBeVisible();
   await page.goto("/?q=Caneca");

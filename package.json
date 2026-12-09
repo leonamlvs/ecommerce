@@ -24,6 +24,7 @@
     "test:messaging": "vitest run apps/api/test/transactional-messaging.integration.test.ts",
     "test:storefront": "vitest run apps/api/test/storefront.integration.test.ts",
     "test:checkout": "vitest run apps/api/test/checkout.integration.test.ts",
+    "test:payments": "vitest run apps/api/test/payments.integration.test.ts",
     "test:browser": "npm run test:e2e --workspace @ecommerce/storefront",
     "dev:storefront": "npm run dev --workspace @ecommerce/storefront",
     "start:storefront": "npm run start --workspace @ecommerce/storefront",
