@@ -63,6 +63,21 @@
       ]
     },
     {
+      "clientId": "ecommerce-demo-admin",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "secret": "${KEYCLOAK_DEMO_ADMIN_SECRET}",
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "implicitFlowEnabled": false,
+      "serviceAccountsEnabled": true,
+      "fullScopeAllowed": false,
+      "defaultClientScopes": [],
+      "optionalClientScopes": ["identity-audience", "demo:reset"]
+    },
+    {
       "clientId": "ecommerce-service-b",
       "enabled": true,
       "protocol": "openid-connect",
@@ -130,6 +145,13 @@
     },
     {
       "name": "service:context:read",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true"
+      }
+    },
+    {
+      "name": "demo:reset",
       "protocol": "openid-connect",
       "attributes": {
         "include.in.token.scope": "true"

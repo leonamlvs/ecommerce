@@ -91,5 +91,5 @@ jobs:
             process.exitCode = 1;
           });
           JS
-      - name: Test local OIDC with Keycloak
+      - name: Test local Keycloak authorization and demo reset
         run: bash scripts/check-local-identity.sh

@@ -2,6 +2,7 @@ import { ConsoleSpanExporter } from "@opentelemetry/sdk-trace-base";
 import knex from "knex";
 import { Pool } from "pg";
 import pino from "pino";
+import { demoRoutes } from "./demo/routes";
 import { createPaymentProcessor } from "./payments/processing";
 import { createCardSimulator } from "./payments/simulator";
 import { createPaymentWebhook } from "./payments/webhook";
@@ -69,6 +70,24 @@ export function createRuntime(env: NodeJS.ProcessEnv) {
     );
   }
   const authorizeService = createServiceAuthorizer(env, serviceName);
+  const demoEnabled = env.LOCAL_DEMO_RESET === "enabled";
+  const authorizeDemo = demoEnabled
+    ? createServiceAuthorizer(env, serviceName, "demo:reset")
+    : undefined;
+  const demoDatabaseUrl = demoEnabled ? new URL(config.databaseUrl) : undefined;
+  if (
+    demoEnabled &&
+    (!authorizeDemo ||
+      env.NODE_ENV === "production" ||
+      !["127.0.0.1", "::1"].includes(config.host) ||
+      !["127.0.0.1", "localhost", "[::1]"].includes(
+        demoDatabaseUrl?.hostname ?? "",
+      ) ||
+      demoDatabaseUrl?.searchParams.has("host"))
+  )
+    throw new Error(
+      "The local demo requires loopback API and database endpoints and OIDC",
+    );
   const logger = pino({
     base: {
       service: serviceName,
@@ -136,6 +155,9 @@ export function createRuntime(env: NodeJS.ProcessEnv) {
     authorizeService,
     storefront: createStorefrontStore(database),
     checkout,
+    ...(authorizeDemo
+      ? { localDemo: demoRoutes(database, authorizeDemo, logger) }
+      : {}),
     ...(paymentWebhook ? { paymentWebhook } : {}),
     startExpiry() {
       if (expiryTimer) return;

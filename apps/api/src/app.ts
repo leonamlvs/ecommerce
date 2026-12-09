@@ -15,12 +15,15 @@ export interface AppDependencies {
   storefront?: StorefrontStore;
   checkout?: CheckoutStore;
   paymentWebhook?: Router;
+  localDemo?: Router;
 }
 
 export function createApp(dependencies: AppDependencies) {
   const app = express();
   app.disable("x-powered-by");
   app.use(requestTelemetry(dependencies.tracer, dependencies.logger));
+  if (dependencies.localDemo)
+    app.use("/internal/demo/sessions", dependencies.localDemo);
   if (dependencies.paymentWebhook)
     app.use("/v1/webhooks/payments", dependencies.paymentWebhook);
   if (dependencies.storefront) {

@@ -31,6 +31,7 @@
     "start:storefront": "npm run start --workspace @ecommerce/storefront",
     "test:identity": "node --test scripts/identity-smoke.mjs",
     "test:service-auth": "vitest run apps/api/test/service-auth.integration.test.ts",
+    "test:demo-reset": "vitest run apps/api/test/demo-reset.integration.test.ts",
     "start": "node --env-file-if-exists=.env apps/api/dist/main.js",
     "start:payments-worker": "node --env-file-if-exists=.env apps/api/dist/payments/worker.js"
   },

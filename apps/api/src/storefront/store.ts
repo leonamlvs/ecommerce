@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { Knex } from "knex";
 import {
   type ScopeColumns,
+  type OperationScope,
   withOperationScope,
 } from "../persistence/operation-scope";
 
@@ -148,10 +149,13 @@ export async function cartSnapshot(
 
 type CartChange = { mode: "add" | "set"; quantity: number };
 
-export function createStorefrontStore(db: Knex) {
+export function createStorefrontStore(
+  db: Knex,
+  operationScope: OperationScope = "standalone",
+) {
   return {
     list(query: CatalogQuery): Promise<CatalogPage> {
-      return withOperationScope(db, "standalone", async (trx, scope) => {
+      return withOperationScope(db, operationScope, async (trx, scope) => {
         const select = catalogRows(trx, scope).where("product.published", true);
         if (query.search) {
           const pattern = `%${query.search.replace(/[!%_]/g, "!$&")}%`;
@@ -185,12 +189,12 @@ export function createStorefrontStore(db: Knex) {
       });
     },
     cart(token: string) {
-      return withOperationScope(db, "standalone", (trx, scope) =>
+      return withOperationScope(db, operationScope, (trx, scope) =>
         cartSnapshot(trx, scope, guestHash(token)),
       );
     },
     changeCart(token: string, skuId: string, change: CartChange) {
-      return withOperationScope(db, "standalone", async (trx, scope) => {
+      return withOperationScope(db, operationScope, async (trx, scope) => {
         const ownerHash = guestHash(token);
         const owner = { ...scope, owner_hash: ownerHash };
         if (change.quantity > 0) {
