@@ -1,7 +1,9 @@
 import { ConsoleSpanExporter } from "@opentelemetry/sdk-trace-base";
+import knex from "knex";
 import { Pool } from "pg";
 import pino from "pino";
 import { createServiceAuthorizer } from "./service-auth";
+import { createStorefrontStore } from "./storefront/store";
 import { createTracing } from "./telemetry";
 
 export const serviceName = "ecommerce-api";
@@ -51,6 +53,15 @@ export function createRuntime(env: NodeJS.ProcessEnv) {
       : undefined;
   const tracing = createTracing(serviceName, exporter);
   const pool = createPool(config.databaseUrl);
+  const database = knex({
+    client: "pg",
+    connection: {
+      connectionString: config.databaseUrl,
+      statement_timeout: 5000,
+    },
+    pool: { min: 0, max: 8 },
+    acquireConnectionTimeout: 5000,
+  });
   pool.on("error", () => {
     logger.warn(
       { code: "POSTGRES_IDLE_CONNECTION_ERROR" },
@@ -63,9 +74,10 @@ export function createRuntime(env: NodeJS.ProcessEnv) {
     logger,
     tracer: tracing.tracer,
     authorizeService,
+    storefront: createStorefrontStore(database),
     checkReadiness: () => pool.query("SELECT 1"),
     async close() {
-      await pool.end();
+      await Promise.all([pool.end(), database.destroy()]);
       await tracing.provider.shutdown();
     },
   };
