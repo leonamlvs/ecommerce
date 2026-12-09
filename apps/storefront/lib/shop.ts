@@ -65,7 +65,7 @@ export function shopParams(filters: ShopQuery) {
 }
 
 export function route(
-  path: "/" | "/cart" | "/checkout",
+  path: "/" | "/cart" | "/checkout" | `/orders/${string}`,
   lang: Language,
   notice?: string,
 ) {
@@ -141,6 +141,16 @@ export const copy = {
     cannotReview: "Revise os itens para continuar.",
     reviewHint:
       "Resumo da compra simulada. Nenhuma cobrança será feita nesta etapa.",
+    placeOrder: "Fazer pedido",
+    placingOrder: "Registrando pedido…",
+    reviewChanged: "O carrinho mudou ou a reserva ficou indisponível.",
+    refreshReview: "Atualizar revisão",
+    retryOrder: "Não foi possível confirmar o pedido. Tente novamente.",
+    orderTitle: "Detalhes do pedido",
+    orderNumber: "Número do pedido",
+    orderPending: "Pedido recebido. Aguardando o pagamento simulado.",
+    orderCancelled: "Pedido cancelado. O prazo da reserva venceu.",
+    reservationUntil: "Reserva válida até (horário de Brasília)",
     notice: {
       added: "Produto adicionado ao carrinho.",
       updated: "Quantidade atualizada.",
@@ -200,6 +210,17 @@ export const copy = {
     cannotReview: "Review the items before continuing.",
     reviewHint:
       "Simulated purchase summary. You won't be charged at this step.",
+    placeOrder: "Place order",
+    placingOrder: "Placing order…",
+    reviewChanged:
+      "The cart changed or the reservation is no longer available.",
+    refreshReview: "Refresh order review",
+    retryOrder: "We could not confirm your order. Try again.",
+    orderTitle: "Order details",
+    orderNumber: "Order number",
+    orderPending: "Order received. Awaiting simulated payment.",
+    orderCancelled: "Order cancelled. The reservation expired.",
+    reservationUntil: "Reserved until (Brasília time)",
     notice: {
       added: "Item added to your cart.",
       updated: "Quantity updated.",

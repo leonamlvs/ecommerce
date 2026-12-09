@@ -13,6 +13,7 @@ async function main() {
       server.once("error", reject);
     });
     logger.info({ port: config.port }, "API listening");
+    runtime.startExpiry();
 
     const shutdown = async () => {
       try {

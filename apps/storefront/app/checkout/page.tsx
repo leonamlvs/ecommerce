@@ -1,7 +1,9 @@
+import { randomUUID } from "node:crypto";
 import Link from "next/link";
 import { brl, copy, language, type Query, route } from "../../lib/shop";
 import { readCart } from "../../lib/storefront-api";
 import { Header, ProductPhoto, Totals } from "../components";
+import { SubmitOrder } from "./submit-order";
 
 export default async function CheckoutPage({
   searchParams,
@@ -27,7 +29,7 @@ export default async function CheckoutPage({
           ← {t.backToCart}
         </Link>
         <h1>{t.checkout}</h1>
-        {snapshot ? (
+        {snapshot?.cartId && snapshot.quote ? (
           <div className="purchase-grid">
             <ul className="cart-items">
               {snapshot.items.map((item) => (
@@ -51,6 +53,14 @@ export default async function CheckoutPage({
             <aside className="summary">
               <Totals cart={snapshot} lang={lang} />
               <p>{t.reviewHint}</p>
+              <SubmitOrder
+                lang={lang}
+                attempt={{
+                  cartId: snapshot.cartId,
+                  quote: snapshot.quote,
+                  key: randomUUID(),
+                }}
+              />
             </aside>
           </div>
         ) : (

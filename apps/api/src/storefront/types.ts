@@ -38,6 +38,8 @@ export type CartLine = Pick<
 };
 
 export type CartSnapshot = {
+  cartId: string | null;
+  quote: string | null;
   items: CartLine[];
   currency: "BRL";
   count: number;
@@ -46,4 +48,18 @@ export type CartSnapshot = {
   discountMinor: number;
   totalMinor: number;
   canReview: boolean;
+};
+
+export type CheckoutRequest = {
+  cartId: string;
+  shippingAddressId: "synthetic-address-1";
+  payment: { method: "CARD"; instrumentRef: string };
+};
+
+export type OrderView = {
+  orderId: string;
+  status: "PENDING" | "CANCELLED";
+  currency: "BRL";
+  totalMinor: number;
+  reservationExpiresAt: string;
 };

@@ -1,5 +1,8 @@
 import express, { type ErrorRequestHandler, type Request } from "express";
 import type { Logger } from "pino";
+import { IdempotencyConflict } from "../persistence/idempotency";
+import type { CheckoutStore } from "./checkout";
+import type { CheckoutRequest } from "./types";
 import {
   StorefrontProblem,
   type CatalogQuery,
@@ -82,7 +85,44 @@ function payloadQuantity(body: unknown, minimum: number) {
   return body.quantity;
 }
 
-export function storefrontRoutes(store: StorefrontStore, logger: Logger) {
+function checkoutPayload(body: unknown): CheckoutRequest {
+  if (
+    !body ||
+    typeof body !== "object" ||
+    Object.keys(body).length !== 3 ||
+    !("cartId" in body) ||
+    typeof body.cartId !== "string" ||
+    !skuIdPattern.test(body.cartId) ||
+    !("shippingAddressId" in body) ||
+    body.shippingAddressId !== "synthetic-address-1" ||
+    !("payment" in body) ||
+    !body.payment ||
+    typeof body.payment !== "object" ||
+    Object.keys(body.payment).length !== 2 ||
+    !("method" in body.payment) ||
+    body.payment.method !== "CARD" ||
+    !("instrumentRef" in body.payment) ||
+    typeof body.payment.instrumentRef !== "string" ||
+    !/^synthetic-[A-Za-z0-9][A-Za-z0-9._:-]{0,117}$/.test(
+      body.payment.instrumentRef,
+    )
+  )
+    throw invalid();
+  return {
+    cartId: body.cartId.toLowerCase(),
+    shippingAddressId: body.shippingAddressId,
+    payment: {
+      method: body.payment.method,
+      instrumentRef: body.payment.instrumentRef,
+    },
+  };
+}
+
+export function storefrontRoutes(
+  store: StorefrontStore,
+  logger: Logger,
+  checkout?: CheckoutStore,
+) {
   const router = express.Router();
   router.use((_req, res, next) => {
     res.set("Cache-Control", "no-store");
@@ -122,19 +162,61 @@ export function storefrontRoutes(store: StorefrontStore, logger: Logger) {
       );
     },
   );
+  if (checkout) {
+    router.post("/orders", express.json({ limit: "1kb" }), async (req, res) => {
+      const token = guestToken(req);
+      const key = req.get("Idempotency-Key");
+      const quote = req.get("Checkout-Quote") ?? null;
+      if (
+        !key ||
+        !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(key) ||
+        (quote !== null && !/^[a-f0-9]{64}$/.test(quote))
+      )
+        throw invalid();
+      const result = await checkout.place(
+        token,
+        key,
+        checkoutPayload(req.body as unknown),
+        quote,
+      );
+      res
+        .location(`/v1/orders/${result.resource_id}`)
+        .status(result.response_status)
+        .json(result.response_body);
+    });
+    router.get("/orders/:orderId", async (req, res) => {
+      const token = guestToken(req);
+      if (!skuIdPattern.test(req.params.orderId)) throw invalid();
+      const order = await checkout.read(token, req.params.orderId);
+      if (!order) throw new StorefrontProblem(404, "ORDER_NOT_FOUND");
+      res.json(order);
+    });
+  }
 
-  const handleError: ErrorRequestHandler = (
-    error: unknown,
-    _req,
-    res,
-    next,
-  ) => {
+  const handleError: ErrorRequestHandler = (error: unknown, req, res, next) => {
     if (res.headersSent) {
       next(error);
       return;
     }
+    const orderCreation =
+      req.method === "POST" && req.route?.path === "/orders";
+    if (
+      orderCreation &&
+      (error instanceof IdempotencyConflict ||
+        (error instanceof StorefrontProblem && error.httpStatus === 409))
+    ) {
+      res.status(409).json({ code: "CHECKOUT_CONFLICT" });
+      return;
+    }
+    const invalidCode = orderCreation ? "INVALID_CHECKOUT" : "INVALID_INPUT";
     if (error instanceof StorefrontProblem) {
-      res.status(error.httpStatus).json({ code: error.code });
+      const code =
+        error.httpStatus === 400
+          ? invalidCode
+          : orderCreation && error.httpStatus === 401
+            ? "UNAUTHENTICATED"
+            : error.code;
+      res.status(error.httpStatus).json({ code });
       return;
     }
     if (
@@ -143,11 +225,15 @@ export function storefrontRoutes(store: StorefrontStore, logger: Logger) {
       "status" in error &&
       (error.status === 400 || error.status === 413)
     ) {
-      res.status(error.status).json({ code: "INVALID_INPUT" });
+      res
+        .status(error.status === 413 && orderCreation ? 400 : error.status)
+        .json({ code: invalidCode });
       return;
     }
     logger.warn({ code: "STOREFRONT_UNAVAILABLE" }, "Storefront query failed");
-    res.status(503).json({ code: "STOREFRONT_UNAVAILABLE" });
+    res.status(503).json({
+      code: orderCreation ? "CHECKOUT_UNAVAILABLE" : "STOREFRONT_UNAVAILABLE",
+    });
   };
   router.use(handleError);
   return router;
