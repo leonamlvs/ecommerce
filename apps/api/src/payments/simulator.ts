@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import type { Knex } from "knex";
 import type { ScopeColumns } from "../persistence/operation-scope";
 
-export type OperationKind = "AUTHORIZE" | "CAPTURE" | "VOID" | "REFUND";
+export type OperationKind =
+  "AUTHORIZE" | "SETTLE" | "CAPTURE" | "VOID" | "REFUND";
 export type PaymentFact = {
   schemaVersion: 1;
   eventId: string;
@@ -20,6 +21,7 @@ export type Command = {
   kind: OperationKind;
   amount_minor: number;
   deadline: Date | null;
+  related_capture_id: string | null;
 };
 
 type SimulatorRow = {
@@ -30,13 +32,18 @@ type SimulatorRow = {
   outcome: PaymentFact["outcome"];
   provider_ref: string;
   event_id: string;
+  receipt_key: string | null;
   occurred_at: Date;
 };
+
+export function isReceipt(kind: OperationKind) {
+  return kind === "CAPTURE" || kind === "SETTLE";
+}
 
 function toFact(entry: SimulatorRow): PaymentFact {
   const money =
     entry.outcome === "CONFIRMED" &&
-    (entry.kind === "CAPTURE" || entry.kind === "REFUND");
+    (isReceipt(entry.kind) || entry.kind === "REFUND");
   return {
     schemaVersion: 1,
     eventId: entry.event_id,
@@ -73,44 +80,65 @@ export function createCardSimulator(db: Knex) {
         const operations = await trx("sim_card_operation")
           .where({ ...scope, simulator_payment_id: command.attempt_id })
           .select<SimulatorRow[]>();
-        const existing = operations.find(({ kind }) => kind === command.kind);
+        const existing = operations.find(
+          (row) => row.operation_key === command.id,
+        );
         if (existing) {
           if (
-            existing.operation_key !== command.id ||
-            existing.amount_minor !== command.amount_minor
-          ) {
+            existing.kind !== command.kind ||
+            existing.amount_minor !== command.amount_minor ||
+            existing.receipt_key !== command.related_capture_id
+          )
             throw new Error(
               "Synthetic operation conflicts with a durable result",
             );
-          }
           return toFact(existing);
         }
+        if (
+          command.kind !== "REFUND" &&
+          operations.some((row) => row.kind === command.kind)
+        )
+          throw new Error("Synthetic attempt already used this operation kind");
 
         const authorization = operations.find(
           ({ kind, outcome }) =>
             kind === "AUTHORIZE" && outcome === "CONFIRMED",
         );
-        const capture = operations.find(
-          ({ kind, outcome }) => kind === "CAPTURE" && outcome === "CONFIRMED",
+        const receipt = operations.find(
+          ({ kind, outcome }) => isReceipt(kind) && outcome === "CONFIRMED",
         );
         const voided = operations.some(
           ({ kind, outcome }) => kind === "VOID" && outcome === "CONFIRMED",
         );
+        const refunded = operations
+          .filter(
+            (row) =>
+              row.kind === "REFUND" &&
+              row.outcome === "CONFIRMED" &&
+              row.receipt_key === command.related_capture_id,
+          )
+          .reduce((sum, row) => sum + row.amount_minor, 0);
         const clock = await trx.raw<{ rows: [{ now: Date }] }>(
           "SELECT clock_timestamp() AS now",
         );
         const now = clock.rows[0].now;
         const eligible = command.deadline === null || now < command.deadline;
         const allowed =
-          command.kind === "AUTHORIZE" ||
+          (command.kind === "AUTHORIZE" && !receipt && !voided) ||
+          (command.kind === "SETTLE" &&
+            !authorization &&
+            !receipt &&
+            !voided) ||
           (command.kind === "CAPTURE" &&
             authorization?.amount_minor === command.amount_minor &&
             !voided) ||
           (command.kind === "VOID" &&
             authorization?.amount_minor === command.amount_minor &&
-            !capture) ||
+            !receipt) ||
           (command.kind === "REFUND" &&
-            capture?.amount_minor === command.amount_minor);
+            receipt !== undefined &&
+            receipt.operation_key === command.related_capture_id &&
+            receipt.amount_minor - refunded >= command.amount_minor);
         const entry: SimulatorRow = {
           operation_key: command.id,
           simulator_payment_id: command.attempt_id,
@@ -119,6 +147,7 @@ export function createCardSimulator(db: Knex) {
           outcome: eligible && allowed ? "CONFIRMED" : "FAILED",
           provider_ref: randomUUID(),
           event_id: randomUUID(),
+          receipt_key: command.related_capture_id,
           occurred_at: now,
         };
         await trx("sim_card_operation").insert({ ...scope, ...entry });

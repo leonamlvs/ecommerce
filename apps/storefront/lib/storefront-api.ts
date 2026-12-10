@@ -4,6 +4,7 @@ import type {
   CatalogPage,
   CheckoutRequest,
   OrderView,
+  PaymentComponent,
 } from "../../api/src/storefront/types";
 import { type ShopQuery, shopParams } from "./shop";
 
@@ -85,18 +86,26 @@ export async function changeCart(
   return "error";
 }
 
-export type CheckoutAttempt = { cartId: string; quote: string; key: string };
-export type CheckoutIssue = "review" | "retry";
+export type CheckoutAttempt = {
+  cartId: string;
+  quote: string;
+  key: string;
+  totalMinor: number;
+};
+export type CheckoutIssue = "review" | "retry" | "payment";
 
 export async function createOrder(
   attempt: CheckoutAttempt,
+  payments?: PaymentComponent[],
 ): Promise<{ order: OrderView } | { issue: CheckoutIssue }> {
   const token = tokenFromCookie((await cookies()).get(cartCookie)?.value);
   if (!token) return { issue: "review" };
   const payload: CheckoutRequest = {
     cartId: attempt.cartId,
     shippingAddressId: "synthetic-address-1",
-    payment: { method: "CARD", instrumentRef: "synthetic-card-1" },
+    ...(payments
+      ? { payments }
+      : { payment: { method: "CARD", instrumentRef: "synthetic-card-1" } }),
   };
   const response = await api("/orders", {
     method: "POST",
@@ -111,6 +120,16 @@ export async function createOrder(
   if (response.status === 201) return { order: await response.json() };
   if ([401, 404, 409].includes(response.status)) return { issue: "review" };
   return { issue: "retry" };
+}
+
+export async function requestCancellation(orderId: string) {
+  const token = tokenFromCookie((await cookies()).get(cartCookie)?.value);
+  if (!token) return false;
+  const response = await api(`/orders/${encodeURIComponent(orderId)}/cancel`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  return response.status === 202;
 }
 
 export async function readOrder(orderId: string): Promise<OrderView | null> {

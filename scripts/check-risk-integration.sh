@@ -101,15 +101,20 @@ async function json(url, headers, status, method = "GET", data) {
   assert.equal(response.status, status);
   return response.json();
 }
-async function checkout(port, auth) {
+async function checkout(port, auth, mixed = false) {
   const base = `http://127.0.0.1:${port}/v1`;
   const catalog = await json(base + "/catalog", {}, 200);
   const sku = catalog.items.find(item => item.available > 1).id;
   const headers = { Authorization: auth, "Content-Type": "application/json" };
   await json(base + "/cart/items/" + sku, headers, 200, "PUT", { quantity: 1 });
   const current = await json(base + "/cart/checkout-preview", headers, 200);
+  const card = { method: "CARD", instrumentRef: "synthetic-card-1" };
+  const pix = Math.floor(current.totalMinor / 2);
+  const tender = mixed
+    ? { payments: [{ method: "PIX", amountMinor: pix }, { ...card, amountMinor: current.totalMinor - pix }] }
+    : { payment: card };
   const order = await json(base + "/orders", { ...headers, "Checkout-Quote": current.quote, "Idempotency-Key": randomUUID() }, 201, "POST", {
-    cartId: current.cartId, shippingAddressId: "synthetic-address-1", payment: { method: "CARD", instrumentRef: "synthetic-card-1" },
+    cartId: current.cartId, shippingAddressId: "synthetic-address-1", ...tender,
   });
   assert.equal(order.status, "PENDING");
   return order.orderId;
@@ -119,17 +124,20 @@ async function verify(id, expectedRisk, expectedOrder, paid) {
   let observed;
   for (let retry = 0; retry < 150; retry++) {
     const { rows: [row] } = await ec.query(`
-      SELECT o.risk_state, o.state, p.state AS payment, link.assessment_id,
+      SELECT o.risk_state, o.state, link.assessment_id,
+        (SELECT COUNT(*)::int FROM payment p WHERE p.order_id = o.id AND p.state = $2) AS matched,
+        (SELECT COUNT(*)::int FROM payment p WHERE p.order_id = o.id) AS payments,
         (SELECT COUNT(*)::int FROM risk_callback_receipt receipt
           WHERE receipt.payload->>'externalOrderId' = o.id::text AND receipt.state IN ('APPLIED','IGNORED')) AS callbacks,
         (SELECT COUNT(*)::int FROM stock_movement movement WHERE movement.order_id = o.id AND movement.kind = 'CONSUME') AS captures
-      FROM orders o JOIN payment p ON p.order_id = o.id JOIN risk_link link ON link.order_id = o.id
+      FROM orders o JOIN risk_link link ON link.order_id = o.id
       WHERE o.id = $1
-    `, [id]);
+    `, [id, paid]);
     assert(row);
-    observed = [row.risk_state, row.state, row.payment, row.callbacks].join("/");
+    observed = [row.risk_state, row.state, row.matched, row.callbacks].join("/");
     if (row.risk_state === expectedRisk && row.state === expectedOrder && row.callbacks === 1) {
-      assert.equal(row.payment, paid);
+      assert(row.payments > 0);
+      assert.equal(row.matched, row.payments);
       assert.equal(row.captures, expectedOrder === "CONFIRMED" ? 1 : 0);
       assert(row.assessment_id);
       return row.assessment_id;
@@ -141,13 +149,13 @@ async function verify(id, expectedRisk, expectedOrder, paid) {
 (async () => {
   await Promise.all([ec.connect(), fe.connect()]);
   const person = guest();
-  const first = await checkout(53001, person);
+  const first = await checkout(53001, person, true);
   const approved = await verify(first, "APPROVED", "CONFIRMED", "PAID");
   // Wait for each acceptance before submitting the next purchase for this customer.
   for (let index = 0; index < 3; index++)
     await verify(await checkout(53001, person), "APPROVED", "CONFIRMED", "PAID");
   const reviewed = await verify(await checkout(53001, person), "REVIEW", "PENDING", "PENDING");
-  const declined = await verify(await checkout(53003, guest()), "DECLINED", "CANCELLED", "CANCELLED");
+  const declined = await verify(await checkout(53003, guest(), true), "DECLINED", "CANCELLED", "CANCELLED");
   const error = await verify(await checkout(53004, guest()), "ERROR", "PENDING", "PENDING");
   await fe.query("BEGIN");
   await fe.query("SELECT set_config('fraud.tenant_id',$1,true), set_config('fraud.integration_id',$2,true), set_config('fraud.session_id','00000000-0000-0000-0000-000000000000',true), set_config('fraud.generation','0',true)",

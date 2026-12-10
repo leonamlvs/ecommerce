@@ -8,7 +8,13 @@ import type { OperationKind, PaymentFact } from "./simulator";
 const keyId = "synthetic-v1";
 const identifier = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-const kinds = new Set<unknown>(["AUTHORIZE", "CAPTURE", "VOID", "REFUND"]);
+const kinds = new Set<unknown>([
+  "AUTHORIZE",
+  "SETTLE",
+  "CAPTURE",
+  "VOID",
+  "REFUND",
+]);
 
 function authenticated(req: Request, secret: Buffer, body: Buffer) {
   const timestamp = req.get("X-Webhook-Timestamp") ?? "";
@@ -47,7 +53,8 @@ function parseFact(body: Buffer): PaymentFact | undefined {
     currency,
   } = data as Record<string, unknown>;
   const money =
-    outcome === "CONFIRMED" && (kind === "CAPTURE" || kind === "REFUND");
+    outcome === "CONFIRMED" &&
+    (kind === "SETTLE" || kind === "CAPTURE" || kind === "REFUND");
   if (
     schemaVersion !== 1 ||
     typeof eventId !== "string" ||
@@ -160,23 +167,20 @@ export function createPaymentWebhook(db: Knex, secret: Buffer, logger: Logger) {
               })
               .first<{ order_id: string }>("attempt.order_id");
             if (attempt) {
-              const order = trx("orders")
-                .where({
-                  ...scope,
-                  id: attempt.order_id,
-                })
-                .whereIn("risk_state", ["NOT_REQUIRED", "APPROVED"]);
+              const order = trx("orders").where({
+                ...scope,
+                id: attempt.order_id,
+              });
               await order.clone().forUpdate().first("id");
-              const operation = await trx("financial_operation")
+              const matching = await trx("financial_operation")
                 .where({ ...scope, id: fact.operationKey })
-                .first<{ state: string }>("state");
-              if (operation?.state === "UNKNOWN") {
-                await order
-                  .whereNotNull("payment_next_at")
-                  .update({ payment_next_at: trx.raw("clock_timestamp()") });
-              } else if (operation) {
-                reconciledAt = trx.raw("clock_timestamp()");
-              }
+                .whereRaw("fact = ?::jsonb", [JSON.stringify(fact)])
+                .first("id");
+              if (matching) reconciledAt = trx.raw("clock_timestamp()");
+              else
+                await order.update({
+                  payment_next_at: trx.raw("clock_timestamp()"),
+                });
             }
           }
           const conflicting = previous.length > 0;

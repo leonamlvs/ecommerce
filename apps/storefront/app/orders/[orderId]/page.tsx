@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { brl, copy, language, type Query, route } from "../../../lib/shop";
 import { readCart, readOrder } from "../../../lib/storefront-api";
 import { Header } from "../../components";
+import { CancelOrder } from "./cancel-order";
 import { RefreshOrder } from "./refresh-order";
 
 export default async function OrderPage({
@@ -63,6 +64,9 @@ export default async function OrderPage({
             )}
           </dl>
           {pending && <RefreshOrder label={t.refreshOrder} />}
+          {(reserved || order.status === "CONFIRMED") && (
+            <CancelOrder lang={lang} id={order.orderId} />
+          )}
           <Link className="back" href={route("/", lang)}>
             ← {t.back}
           </Link>

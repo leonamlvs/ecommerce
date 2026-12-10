@@ -136,7 +136,9 @@ beforeAll(async () => {
       const payload = JSON.parse(await text(req)) as AssessmentRequest;
       const key = String(req.headers["idempotency-key"]);
       expect(key).toMatch(/^[\da-f-]{36}$/);
-      expect(payload.totalMinor).toBe(payload.payments[0].amountMinor);
+      expect(payload.totalMinor).toBe(
+        payload.payments.reduce((sum, payment) => sum + payment.amountMinor, 0),
+      );
       expect(
         await db("risk_link").where("request_id", payload.requestId).first(),
       ).toMatchObject({ idempotency_key: key });

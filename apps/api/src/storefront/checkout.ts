@@ -1,6 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import { context, propagation, trace } from "@opentelemetry/api";
 import type { Knex } from "knex";
+import {
+  beginCancellation,
+  finishCancellation,
+} from "../payments/cancellation";
 import { runIdempotent } from "../persistence/idempotency";
 import {
   withOperationScope,
@@ -11,7 +15,7 @@ import type { RiskProfile } from "../risk/client";
 import { enqueueRisk } from "../risk/store";
 import { finishReservation } from "./reservations";
 import { cartSnapshot, guestHash, StorefrontProblem } from "./store";
-import type { CheckoutRequest, OrderView } from "./types";
+import type { CheckoutRequest, OrderView, PaymentComponent } from "./types";
 
 const minute = 60_000;
 const checkoutScope = "standalone";
@@ -56,6 +60,26 @@ async function reserveStock(
   );
 }
 
+function ownedOrder(
+  trx: Knex.Transaction,
+  scope: ScopeColumns,
+  token: string,
+  id: string,
+) {
+  return trx("orders as orders")
+    .join("cart as cart", function () {
+      this.on("cart.session_id", "=", "orders.session_id")
+        .on("cart.generation", "=", "orders.generation")
+        .on("cart.id", "=", "orders.cart_id");
+    })
+    .where({
+      "orders.session_id": scope.session_id,
+      "orders.generation": scope.generation,
+      "orders.id": id,
+      "cart.owner_hash": guestHash(token),
+    });
+}
+
 export function createCheckoutStore(
   db: Knex,
   standalonePayments = false,
@@ -71,16 +95,29 @@ export function createCheckoutStore(
     ) {
       const ownerHash = guestHash(token);
       const { cartId, shippingAddressId, payment } = request;
-      const canonicalHash = createHash("sha256")
-        .update(
-          JSON.stringify([
+      const components = request.payments
+        ?.slice()
+        .sort((a, b) => a.method.localeCompare(b.method));
+      const canonical = payment
+        ? [
             cartId,
             shippingAddressId,
             payment.method,
             payment.instrumentRef,
             quote,
-          ]),
-        )
+          ]
+        : [
+            cartId,
+            shippingAddressId,
+            components?.map((part) => [
+              part.method,
+              part.amountMinor,
+              part.method === "CARD" ? part.instrumentRef : null,
+            ]),
+            quote,
+          ];
+      const canonicalHash = createHash("sha256")
+        .update(JSON.stringify(canonical))
         .digest("hex");
       return runIdempotent(
         db,
@@ -111,6 +148,25 @@ export function createCheckoutStore(
             throw new StorefrontProblem(409, "CART_REVIEW_REQUIRED");
           if (quote !== null && quote !== snapshot.quote)
             throw new StorefrontProblem(409, "CHECKOUT_CHANGED");
+
+          const paymentParts: PaymentComponent[] = payment
+            ? [{ ...payment, amountMinor: snapshot.totalMinor }]
+            : (components ?? []);
+          if (
+            paymentParts.length === 0 ||
+            paymentParts.length > 2 ||
+            new Set(paymentParts.map((part) => part.method)).size !==
+              paymentParts.length ||
+            paymentParts.some(
+              (part) =>
+                !Number.isSafeInteger(part.amountMinor) ||
+                part.amountMinor <= 0 ||
+                part.amountMinor > 100_000_000,
+            ) ||
+            paymentParts.reduce((sum, part) => sum + part.amountMinor, 0) !==
+              snapshot.totalMinor
+          )
+            throw new StorefrontProblem(400, "INVALID_INPUT");
 
           const timestamp = await trx.raw<{ rows: { now: Date }[] }>(
             "SELECT clock_timestamp() AS now",
@@ -163,21 +219,29 @@ export function createCheckoutStore(
               quantity: line.quantity,
             })),
           );
-          const [localPayment] = await trx("payment")
-            .insert({
-              ...order,
-              method: payment.method,
-              instrument_ref: payment.instrumentRef,
-              state: "PENDING",
-              amount_minor: snapshot.totalMinor,
-              currency: snapshot.currency,
-            })
-            .returning<{ id: string }[]>("id");
+          const payments = await trx("payment")
+            .insert(
+              paymentParts.map((part) => ({
+                ...order,
+                method: part.method,
+                instrument_ref:
+                  part.method === "CARD" ? part.instrumentRef : null,
+                state: "PENDING",
+                amount_minor: part.amountMinor,
+                currency: snapshot.currency,
+              })),
+            )
+            .returning<
+              {
+                id: string;
+                method: PaymentComponent["method"];
+                instrument_ref: string | null;
+                amount_minor: number;
+              }[]
+            >(["id", "method", "instrument_ref", "amount_minor"]);
           const traceHeaders: Record<string, string> = {};
           propagation.inject(context.active(), traceHeaders);
           if (riskProfile) {
-            if (!localPayment)
-              throw new Error("Checkout payment could not be saved");
             await enqueueRisk(
               trx,
               scope,
@@ -190,14 +254,21 @@ export function createCheckoutStore(
                 currency: snapshot.currency,
                 totalMinor: snapshot.totalMinor,
                 customerRef: "synthetic-" + ownerHash,
-                payments: [
-                  {
-                    paymentId: localPayment.id,
-                    method: payment.method,
-                    amountMinor: snapshot.totalMinor,
-                    instrumentRef: payment.instrumentRef,
-                  },
-                ],
+                payments: payments.map((part) => {
+                  const common = {
+                    paymentId: part.id,
+                    amountMinor: part.amount_minor,
+                  };
+                  if (part.method === "PIX")
+                    return { ...common, method: "PIX" };
+                  if (!part.instrument_ref)
+                    throw new Error("Card instrument is missing");
+                  return {
+                    ...common,
+                    method: "CARD",
+                    instrumentRef: part.instrument_ref,
+                  };
+                }),
                 context: {
                   deviceRef: riskProfile.deviceRef,
                   shippingAddressRef: shippingAddressId,
@@ -236,28 +307,59 @@ export function createCheckoutStore(
       return withOperationScope(db, checkoutScope, async (trx, scope) => {
         const row:
           | (Omit<OrderView, "reservationExpiresAt"> & { expires: Date })
-          | undefined = await trx("orders as orders")
-          .join("cart as cart", function () {
-            this.on("cart.session_id", "=", "orders.session_id")
-              .on("cart.generation", "=", "orders.generation")
-              .on("cart.id", "=", "orders.cart_id");
-          })
-          .where({
-            "orders.session_id": scope.session_id,
-            "orders.generation": scope.generation,
-            "orders.id": orderId,
-            "cart.owner_hash": guestHash(token),
-          })
-          .first({
-            orderId: "orders.id",
-            status: "orders.state",
-            currency: "orders.currency",
-            totalMinor: "orders.total_minor",
-            expires: "orders.reservation_expires_at",
-          });
+          | undefined = await ownedOrder(trx, scope, token, orderId).first({
+          orderId: "orders.id",
+          status: "orders.state",
+          currency: "orders.currency",
+          totalMinor: "orders.total_minor",
+          expires: "orders.reservation_expires_at",
+        });
         if (!row) return undefined;
         const { expires, ...view } = row;
         return { ...view, reservationExpiresAt: expires.toISOString() };
+      });
+    },
+    cancel(token: string, orderId: string) {
+      return withOperationScope(db, checkoutScope, async (trx, scope) => {
+        const order = await ownedOrder(trx, scope, token, orderId)
+          .forUpdate("orders")
+          .first<{ status: OrderView["status"]; order_version: number }>(
+            "orders.state as status",
+            "orders.order_version",
+          );
+        if (!order) return;
+        if (
+          order.status === "CANCELLED" ||
+          order.status === "CANCELLATION_PENDING"
+        )
+          return { orderId, status: order.status };
+        if (!["CONFIRMED", "PENDING", "CAPTURE_PENDING"].includes(order.status))
+          throw new StorefrontProblem(409, "ORDER_NOT_CANCELLABLE");
+
+        await beginCancellation(
+          trx,
+          scope,
+          orderId,
+          order.status === "CONFIRMED" ? "RESTORE" : "RELEASE",
+        );
+        const financialHistory = await trx("payment_attempt")
+          .where({ ...scope, order_id: orderId })
+          .first("id");
+        if (!financialHistory) {
+          await finishCancellation(trx, scope, orderId);
+          return { orderId, status: "CANCELLED" as const };
+        }
+        await enqueueOutbox(trx, scope, {
+          messageId: randomUUID(),
+          type: "order.cancellation.requested",
+          schemaVersion: 1,
+          aggregateId: orderId,
+          aggregateVersion: order.order_version,
+          correlationId: orderId,
+          payload: { orderId },
+          destinations: ["ec.order.reconcile.v1"],
+        });
+        return { orderId, status: "CANCELLATION_PENDING" as const };
       });
     },
     async expirePending() {
@@ -289,11 +391,19 @@ export function createCheckoutStore(
               order.risk_state,
             );
             if (!reconcile) {
-              const payment = await trx("payment")
-                .where({ ...identity, state: "PENDING", paid_minor: 0 })
-                .update({ state: "CANCELLED" });
-              if (payment !== 1)
+              const payment = trx("payment").where(identity);
+              if (
+                await payment
+                  .clone()
+                  .where((query) =>
+                    query
+                      .whereNot("state", "PENDING")
+                      .orWhereNot("paid_minor", 0),
+                  )
+                  .first("id")
+              )
                 throw new Error("Expired payment requires reconciliation");
+              await payment.update({ state: "CANCELLED" });
             }
             await trx("orders")
               .where({ ...scope, id: order.id })

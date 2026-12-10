@@ -686,3 +686,9 @@ select {
     grid-column: 2;
   }
 }
+
+.payment-fields,
+.payment-fields label {
+  display: grid;
+  gap: 0.65rem;
+}

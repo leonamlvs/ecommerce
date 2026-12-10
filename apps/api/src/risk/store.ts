@@ -272,11 +272,17 @@ async function apply(
   };
   if (next === "DECLINED") {
     await finishReservation(trx, scope, order.id, "RELEASE");
-    const cancelled = await trx("payment")
-      .where({ ...scope, order_id: order.id, state: "PENDING", paid_minor: 0 })
-      .update({ state: "CANCELLED" });
-    if (cancelled !== 1)
+    const payments = trx("payment").where({ ...scope, order_id: order.id });
+    if (
+      await payments
+        .clone()
+        .where((query) =>
+          query.whereNot("state", "PENDING").orWhereNot("paid_minor", 0),
+        )
+        .first("id")
+    )
       throw new Error("Risk rejection requires payment reconciliation");
+    await payments.update({ state: "CANCELLED" });
   }
   await orders(trx, scope, order.id).update({
     risk_state: next,
