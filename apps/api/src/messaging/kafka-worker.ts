@@ -1,6 +1,8 @@
 import { setTimeout as delay } from "node:timers/promises";
 import knex from "knex";
 import { Partitioners } from "kafkajs";
+import { SalesReplayError } from "../sales/model";
+import { rebuildSalesProjection, tailSalesProjection } from "../sales/replay";
 import {
   createKafkaRelay,
   kafkaClient,
@@ -13,17 +15,24 @@ function report(code: string) {
 
 async function main() {
   const mode = process.argv[2];
-  const connection = process.env.KAFKA_DATABASE_URL ?? process.env.DATABASE_URL;
+  const connection =
+    mode === "sales" || mode === "sales-rebuild"
+      ? process.env.SALES_DATABASE_URL
+      : (process.env.KAFKA_DATABASE_URL ?? process.env.DATABASE_URL);
   const brokers = process.env.KAFKA_BROKERS?.split(",").map((broker) =>
     broker.trim(),
   );
   const group = process.env.KAFKA_CONSUMER_GROUP ?? "ecommerce-events-v1";
   if (
-    (mode !== "relay" && mode !== "consumer") ||
+    (mode !== "relay" &&
+      mode !== "consumer" &&
+      mode !== "sales" &&
+      mode !== "sales-rebuild") ||
     !connection ||
     !brokers?.length ||
     brokers.some((broker) => !/^[a-zA-Z0-9.-]+:[0-9]{1,5}$/.test(broker)) ||
-    !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(group)
+    !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(group) ||
+    (mode === "consumer" && group.startsWith("ec-sales-"))
   )
     throw new Error("Invalid Kafka worker configuration");
 
@@ -75,7 +84,7 @@ async function main() {
       } finally {
         await producer.disconnect();
       }
-    } else {
+    } else if (mode === "consumer") {
       const consumer = kafka.consumer({
         groupId: group,
         allowAutoTopicCreation: false,
@@ -99,6 +108,16 @@ async function main() {
       } finally {
         await consumer.disconnect();
       }
+    } else if (mode === "sales") {
+      await tailSalesProjection(db, kafka, report, stop.signal);
+    } else {
+      const result = await rebuildSalesProjection(
+        db,
+        kafka,
+        report,
+        stop.signal,
+      );
+      console.log(JSON.stringify(result));
     }
   } finally {
     process.removeListener("SIGTERM", shutdown);
@@ -107,7 +126,11 @@ async function main() {
   }
 }
 
-void main().catch(() => {
-  report("KAFKA_WORKER_STARTUP_FAILED");
+void main().catch((error: unknown) => {
+  report(
+    error instanceof SalesReplayError
+      ? error.code
+      : "KAFKA_WORKER_STARTUP_FAILED",
+  );
   process.exitCode = 1;
 });

@@ -3,6 +3,7 @@ import { Alert, Button, Flex, Select, Space, Table, Tabs, Tag } from "antd";
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { currency, dateTime, Panel, type Language } from "./panel";
+import { Sales } from "./sales";
 import "./styles.css";
 
 const title = { pt: "Operação da loja", en: "Store operations" };
@@ -249,6 +250,11 @@ if (root)
                 key: "inventory",
                 label: lang === "pt" ? "Estoque" : "Inventory",
                 children: <Inventory lang={lang} />,
+              },
+              {
+                key: "sales",
+                label: lang === "pt" ? "Vendas" : "Sales",
+                children: <Sales lang={lang} />,
               },
             ]}
           />
