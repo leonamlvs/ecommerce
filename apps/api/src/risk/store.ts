@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Knex } from "knex";
+import { enqueueOrderEvent } from "../messaging/commerce-events";
 import type { ScopeColumns } from "../persistence/operation-scope";
 import { withOperationScope } from "../persistence/operation-scope";
 import { enqueueOutbox } from "../persistence/transactional-messaging";
@@ -303,6 +304,8 @@ async function apply(
     next_at: null,
     lease: null,
   });
+  if (next === "DECLINED")
+    await enqueueOrderEvent(trx, scope, order.id, "order.cancelled");
   if (next === "APPROVED") {
     const audit = await trx("outbox")
       .where("message_id", link.request_id)

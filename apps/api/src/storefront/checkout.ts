@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { context, propagation, trace } from "@opentelemetry/api";
 import type { Knex } from "knex";
+import { enqueueOrderEvent } from "../messaging/commerce-events";
 import {
   beginCancellation,
   finishCancellation,
@@ -241,6 +242,7 @@ export function createCheckoutStore(
             >(["id", "method", "instrument_ref", "amount_minor"]);
           const traceHeaders: Record<string, string> = {};
           propagation.inject(context.active(), traceHeaders);
+          await enqueueOrderEvent(trx, scope, orderId, "order.created");
           if (riskProfile) {
             await enqueueRisk(
               trx,
@@ -424,6 +426,8 @@ export function createCheckoutStore(
                   ? trx.raw("clock_timestamp()")
                   : null,
               });
+            if (!reconcile)
+              await enqueueOrderEvent(trx, scope, order.id, "order.cancelled");
             await enqueueOutbox(trx, scope, {
               messageId: randomUUID(),
               type: "order.expired",

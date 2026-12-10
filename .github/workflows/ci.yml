@@ -94,6 +94,8 @@ jobs:
           JS
       - name: Test the catalog with PostgreSQL and Redis
         run: bash scripts/check-local-catalog-cache.sh
+      - name: Test ordered Kafka events with PostgreSQL
+        run: bash scripts/check-local-kafka.sh
       - name: Test local Keycloak authorization and demo reset
         run: bash scripts/check-local-identity.sh
   risk-integration:
@@ -107,7 +109,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: leonamlvs/fraud-engine
-          ref: eda94b6a795c79a09e4bde38e0a56d84dea750b0
+          ref: edfdf26f449deccb3deb7c911c4fb92003777d07
           path: fraud-engine
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6

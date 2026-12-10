@@ -233,16 +233,25 @@ test("two carts compete for one unit and the order is visible only to its owner"
   expect(stored.hard_deadline.getTime() - stored.created_at.getTime()).toBe(
     60 * 60_000,
   );
-  const message = await db("outbox")
-    .where({ aggregate_id: order.orderId })
-    .first();
-  expect(message).toMatchObject({
+  const commands = await db("outbox").where({
+    aggregate_id: order.orderId,
+    type: "payment.process",
+  });
+  expect(commands).toHaveLength(1);
+  expect(commands[0]).toMatchObject({
     type: "payment.process",
     payload: { orderId: order.orderId },
   });
   expect(
-    await db("outbox_delivery").where("message_id", message.message_id).first(),
+    await db("outbox_delivery")
+      .where("message_id", commands[0].message_id)
+      .first(),
   ).toMatchObject({ destination: "ec.payment.process.v1", status: "PENDING" });
+  expect(
+    await db("outbox")
+      .where({ aggregate_id: order.orderId, stream_id: "ec.orders" })
+      .select("type", "stream_sequence"),
+  ).toEqual([{ type: "order.created", stream_sequence: "1" }]);
 });
 
 test("concurrent retries reuse the same order and preserve the price snapshot", async () => {
@@ -398,9 +407,19 @@ test("expiry releases the reservation once across runners, retaining physical st
   expect(
     await db("outbox")
       .where("aggregate_id", order.orderId)
+      .whereNull("stream_id")
       .orderBy("type")
       .pluck("type"),
   ).toEqual(["order.expired", "payment.process"]);
+  expect(
+    await db("outbox")
+      .where({ aggregate_id: order.orderId, stream_id: "ec.orders" })
+      .orderBy("stream_sequence")
+      .select("type", "stream_sequence"),
+  ).toEqual([
+    { type: "order.created", stream_sequence: "1" },
+    { type: "order.cancelled", stream_sequence: "2" },
+  ]);
   const current = await client
     .get(`/v1/orders/${order.orderId}`)
     .set("Authorization", attempt.header)

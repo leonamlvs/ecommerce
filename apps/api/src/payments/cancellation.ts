@@ -1,4 +1,5 @@
 import type { Knex } from "knex";
+import { enqueueOrderEvent } from "../messaging/commerce-events";
 import type { ScopeColumns } from "../persistence/operation-scope";
 import { finishReservation } from "../storefront/reservations";
 
@@ -44,11 +45,12 @@ export async function finishCancellation(
   await trx("payment")
     .where({ ...scope, order_id: id, state: "PENDING", paid_minor: 0 })
     .update({ state: "CANCELLED" });
-  await trx("orders")
+  const closed = await trx("orders")
     .where({ ...scope, id, state: "CANCELLATION_PENDING" })
     .update({
       state: "CANCELLED",
       payment_next_at: null,
       cancelled_at: trx.raw("clock_timestamp()"),
     });
+  if (closed) await enqueueOrderEvent(trx, scope, id, "order.cancelled");
 }
