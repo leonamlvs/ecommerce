@@ -3,10 +3,12 @@ import type { Knex } from "knex";
 import {
   type ScopeColumns,
   type OperationScope,
+  standaloneScope,
   withOperationScope,
 } from "../persistence/operation-scope";
 
 import type { CatalogItem, CatalogPage, CartLine, CartSnapshot } from "./types";
+import type { CatalogCache } from "./catalog-cache";
 
 export type CatalogQuery = {
   search: string;
@@ -149,44 +151,106 @@ export async function cartSnapshot(
 
 type CartChange = { mode: "add" | "set"; quantity: number };
 
+async function queryCatalog(
+  trx: Knex.Transaction,
+  scope: ScopeColumns,
+  query: CatalogQuery,
+): Promise<CatalogPage> {
+  const select = catalogRows(trx, scope).where("product.published", true);
+  if (query.search) {
+    const pattern = `%${query.search.replace(/[!%_]/g, "!$&")}%`;
+    select.whereRaw(
+      `concat_ws(' ', product.name, product.name_en,
+            product.description, product.description_en, sku.code) ILIKE ? ESCAPE '!'`,
+      [pattern],
+    );
+  }
+  if (query.category) select.where("product.category", query.category);
+  if (query.minMinor !== undefined)
+    select.where("sku.price_minor", ">=", query.minMinor);
+  if (query.maxMinor !== undefined)
+    select.where("sku.price_minor", "<=", query.maxMinor);
+  if (query.available) select.whereRaw(`${available} > 0`);
+  if (query.sort !== "featured")
+    select.orderBy(
+      "sku.price_minor",
+      query.sort === "price-asc" ? "asc" : "desc",
+    );
+  const items: CatalogItem[] = await select
+    .select(catalogColumns, trx.raw(`${available} AS available`))
+    .orderBy("sku.code")
+    .limit(query.limit + 1)
+    .offset((query.page - 1) * query.limit);
+  return {
+    items: items.slice(0, query.limit),
+    page: query.page,
+    hasMore: items.length > query.limit,
+  };
+}
+
 export function createStorefrontStore(
   db: Knex,
   operationScope: OperationScope = "standalone",
+  cache?: CatalogCache,
 ) {
+  function readCacheContext<Result>(
+    effect: (connection: Knex, scope: ScopeColumns) => Promise<Result>,
+  ) {
+    return operationScope === "standalone"
+      ? effect(db, standaloneScope)
+      : withOperationScope(db, operationScope, effect);
+  }
+
   return {
-    list(query: CatalogQuery): Promise<CatalogPage> {
-      return withOperationScope(db, operationScope, async (trx, scope) => {
-        const select = catalogRows(trx, scope).where("product.published", true);
-        if (query.search) {
-          const pattern = `%${query.search.replace(/[!%_]/g, "!$&")}%`;
-          select.whereRaw(
-            `concat_ws(' ', product.name, product.name_en,
-            product.description, product.description_en, sku.code) ILIKE ? ESCAPE '!'`,
-            [pattern],
-          );
-        }
-        if (query.category) select.where("product.category", query.category);
-        if (query.minMinor !== undefined)
-          select.where("sku.price_minor", ">=", query.minMinor);
-        if (query.maxMinor !== undefined)
-          select.where("sku.price_minor", "<=", query.maxMinor);
-        if (query.available) select.whereRaw(`${available} > 0`);
-        if (query.sort !== "featured")
-          select.orderBy(
-            "sku.price_minor",
-            query.sort === "price-asc" ? "asc" : "desc",
-          );
-        const items: CatalogItem[] = await select
-          .select(catalogColumns, trx.raw(`${available} AS available`))
-          .orderBy("sku.code")
-          .limit(query.limit + 1)
-          .offset((query.page - 1) * query.limit);
-        return {
-          items: items.slice(0, query.limit),
-          page: query.page,
-          hasMore: items.length > query.limit,
-        };
+    async list(query: CatalogQuery): Promise<CatalogPage> {
+      const load = () =>
+        withOperationScope(db, operationScope, (trx, scope) =>
+          queryCatalog(trx, scope, query),
+        );
+      // The stock-filtered page is ranked and paginated by the live SQL query.
+      if (!cache?.available() || query.available) return load();
+
+      const identity = await readCacheContext(async (trx, scope) => {
+        const row = await trx("catalog_cache_revision")
+          .where(scope)
+          .first<{ revision: string }>("revision");
+        return row ? { scope, revision: row.revision } : undefined;
       });
+      if (!identity) return load();
+
+      const key = cache.key(identity.scope, identity.revision, query);
+      const page = await cache.get(key, query);
+      if (page) {
+        const quantities = await readCacheContext(async (trx, scope) => {
+          // Recheck the revision and fetch stock in the same PostgreSQL statement.
+          const stock = trx("inventory")
+            .where(scope)
+            .whereIn(
+              "sku_id",
+              page.items.map(({ id }) => id),
+            )
+            .select("sku_id", trx.raw("physical - reserved AS available"));
+          return trx("catalog_cache_revision")
+            .where({ ...scope, revision: identity.revision })
+            .first<{ quantities: Record<string, number> }>(
+              trx.raw(
+                "(SELECT coalesce(jsonb_object_agg(sku_id, available), '{}'::jsonb) FROM (?) AS stock) AS quantities",
+                [stock],
+              ),
+            );
+        });
+        if (quantities)
+          return {
+            ...page,
+            items: page.items.map((item) => ({
+              ...item,
+              available: quantities.quantities[item.id] ?? 0,
+            })),
+          };
+        return load();
+      }
+
+      return cache.refresh(key, load);
     },
     cart(token: string) {
       return withOperationScope(db, operationScope, (trx, scope) =>

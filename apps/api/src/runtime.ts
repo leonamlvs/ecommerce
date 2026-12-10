@@ -11,6 +11,7 @@ import { createPaymentWebhook } from "./payments/webhook";
 import { createServiceAuthorizer } from "./service-auth";
 import { createCheckoutStore } from "./storefront/checkout";
 import { createStorefrontStore } from "./storefront/store";
+import { createCatalogCache } from "./storefront/catalog-cache";
 import { createRiskClient, loadRiskProfile } from "./risk/client";
 import { riskCallback } from "./risk/routes";
 import { createRiskStore } from "./risk/store";
@@ -195,6 +196,10 @@ export function createRuntime(env: NodeJS.ProcessEnv) {
     );
   });
 
+  const catalogCache = env.CATALOG_REDIS_URL
+    ? createCatalogCache(env.CATALOG_REDIS_URL, env.NODE_ENV ?? "development")
+    : undefined;
+
   return {
     config,
     logger,
@@ -206,7 +211,7 @@ export function createRuntime(env: NodeJS.ProcessEnv) {
           storeAdmin: storeAdminRoutes(database, operator, logger),
         }
       : {}),
-    storefront: createStorefrontStore(database),
+    storefront: createStorefrontStore(database, "standalone", catalogCache),
     checkout,
     ...(authorizeDemo
       ? { localDemo: demoRoutes(database, authorizeDemo, logger) }
@@ -224,6 +229,7 @@ export function createRuntime(env: NodeJS.ProcessEnv) {
     },
     checkReadiness: () => pool.query("SELECT 1"),
     async close() {
+      catalogCache?.close();
       clearInterval(expiryTimer);
       clearInterval(riskTimer);
       await Promise.all([expiryRun, riskRun]);
