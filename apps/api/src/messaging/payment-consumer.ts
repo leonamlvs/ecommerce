@@ -66,8 +66,8 @@ export function createPaymentHandler(
           .where({
             ...scope,
             id: source.aggregateId,
-            risk_state: "NOT_REQUIRED",
           })
+          .whereIn("risk_state", ["NOT_REQUIRED", "APPROVED"])
           .whereNotNull("payment_next_at")
           .update({ payment_next_at: trx.fn.now() });
       },

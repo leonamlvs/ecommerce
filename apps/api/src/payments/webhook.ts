@@ -160,11 +160,12 @@ export function createPaymentWebhook(db: Knex, secret: Buffer, logger: Logger) {
               })
               .first<{ order_id: string }>("attempt.order_id");
             if (attempt) {
-              const order = trx("orders").where({
-                ...scope,
-                id: attempt.order_id,
-                risk_state: "NOT_REQUIRED",
-              });
+              const order = trx("orders")
+                .where({
+                  ...scope,
+                  id: attempt.order_id,
+                })
+                .whereIn("risk_state", ["NOT_REQUIRED", "APPROVED"]);
               await order.clone().forUpdate().first("id");
               const operation = await trx("financial_operation")
                 .where({ ...scope, id: fact.operationKey })

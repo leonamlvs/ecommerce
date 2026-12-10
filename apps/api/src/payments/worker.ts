@@ -20,10 +20,10 @@ import { createCardSimulator } from "./simulator";
 
 async function main() {
   if (
-    process.env.PAYMENT_MODE !== "standalone" ||
+    !["standalone", "integrated"].includes(process.env.PAYMENT_MODE ?? "") ||
     process.env.PAYMENT_TRANSPORT !== "rabbitmq"
   ) {
-    throw new Error("Payment worker requires the RabbitMQ standalone profile");
+    throw new Error("Payment worker requires the RabbitMQ payment profile");
   }
   const url = rabbitEndpoint(process.env.RABBITMQ_URL);
   const { databaseUrl } = loadConfig(process.env);

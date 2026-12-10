@@ -54,6 +54,7 @@ jobs:
           STOREFRONT_TEST_DATABASE_URL="$DATABASE_URL" npm run test:checkout
           STOREFRONT_TEST_DATABASE_URL="$DATABASE_URL" npm run test:payments
           STOREFRONT_TEST_DATABASE_URL="$DATABASE_URL" RABBITMQ_TEST_URL="$RABBITMQ_URL" npm run test:rabbitmq
+          STOREFRONT_TEST_DATABASE_URL="$DATABASE_URL" npm run test:risk
           npm run test:integration
           export PAYMENT_MODE=standalone
           export PAYMENT_TRANSPORT=rabbitmq
@@ -93,3 +94,36 @@ jobs:
           JS
       - name: Test local Keycloak authorization and demo reset
         run: bash scripts/check-local-identity.sh
+  risk-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          path: ecommerce
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: leonamlvs/fraud-engine
+          ref: 52c9637862532175cd08b7043fab2aa0cebbddb4
+          path: fraud-engine
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: ecommerce/.nvmrc
+          cache: npm
+          cache-dependency-path: |
+            ecommerce/package-lock.json
+            fraud-engine/package-lock.json
+      - name: Build e-commerce API from its lockfile
+        working-directory: ecommerce
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npx --no-install tsc -p apps/api/tsconfig.build.json
+      - name: Build Fraud Engine from its lockfile
+        working-directory: fraud-engine
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build
+      - name: Test independent APIs over OAuth2, RabbitMQ and signed callbacks
+        run: bash ecommerce/scripts/check-risk-integration.sh "$PWD/fraud-engine"
