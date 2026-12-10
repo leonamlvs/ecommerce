@@ -15,6 +15,7 @@ export interface AppDependencies {
   storefront?: StorefrontStore;
   checkout?: CheckoutStore;
   paymentWebhook?: Router;
+  riskWebhook?: Router;
   localDemo?: Router;
 }
 
@@ -24,6 +25,8 @@ export function createApp(dependencies: AppDependencies) {
   app.use(requestTelemetry(dependencies.tracer, dependencies.logger));
   if (dependencies.localDemo)
     app.use("/internal/demo/sessions", dependencies.localDemo);
+  if (dependencies.riskWebhook)
+    app.use("/v1/webhooks/risk", dependencies.riskWebhook);
   if (dependencies.paymentWebhook)
     app.use("/v1/webhooks/payments", dependencies.paymentWebhook);
   if (dependencies.storefront) {

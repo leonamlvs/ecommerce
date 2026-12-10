@@ -51,11 +51,12 @@ async function databaseNow(trx: Knex.Transaction) {
 }
 
 function orderRow(trx: Knex.Transaction, scope: ScopeColumns, orderId: string) {
-  return trx("orders").where({
-    ...scope,
-    id: orderId,
-    risk_state: "NOT_REQUIRED",
-  });
+  return trx("orders")
+    .where({
+      ...scope,
+      id: orderId,
+    })
+    .whereIn("risk_state", ["NOT_REQUIRED", "APPROVED"]);
 }
 
 function paymentRow(
@@ -393,7 +394,8 @@ export function createPaymentProcessor(db: Knex, simulator: CardSimulator) {
         "standalone",
         async (trx, scope) => {
           const due = await trx("orders")
-            .where({ ...scope, risk_state: "NOT_REQUIRED" })
+            .where(scope)
+            .whereIn("risk_state", ["NOT_REQUIRED", "APPROVED"])
             .whereRaw("payment_next_at <= statement_timestamp()")
             .orderBy(["payment_next_at", "id"])
             .limit(4)

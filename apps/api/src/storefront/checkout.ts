@@ -7,6 +7,8 @@ import {
   type ScopeColumns,
 } from "../persistence/operation-scope";
 import { enqueueOutbox } from "../persistence/transactional-messaging";
+import type { RiskProfile } from "../risk/client";
+import { enqueueRisk } from "../risk/store";
 import { finishReservation } from "./reservations";
 import { cartSnapshot, guestHash, StorefrontProblem } from "./store";
 import type { CheckoutRequest, OrderView } from "./types";
@@ -58,6 +60,7 @@ export function createCheckoutStore(
   db: Knex,
   standalonePayments = false,
   transport: "database" | "rabbitmq" = "database",
+  riskProfile?: Pick<RiskProfile, "tenantId" | "integrationId" | "deviceRef">,
 ) {
   return {
     place(
@@ -160,27 +163,60 @@ export function createCheckoutStore(
               quantity: line.quantity,
             })),
           );
-          await trx("payment").insert({
-            ...order,
-            method: payment.method,
-            instrument_ref: payment.instrumentRef,
-            state: "PENDING",
-            amount_minor: snapshot.totalMinor,
-            currency: snapshot.currency,
-          });
+          const [localPayment] = await trx("payment")
+            .insert({
+              ...order,
+              method: payment.method,
+              instrument_ref: payment.instrumentRef,
+              state: "PENDING",
+              amount_minor: snapshot.totalMinor,
+              currency: snapshot.currency,
+            })
+            .returning<{ id: string }[]>("id");
           const traceHeaders: Record<string, string> = {};
           propagation.inject(context.active(), traceHeaders);
-          await enqueueOutbox(trx, scope, {
-            messageId: randomUUID(),
-            type: "payment.process",
-            schemaVersion: 1,
-            aggregateId: orderId,
-            aggregateVersion: 1,
-            correlationId: orderId,
-            traceparent: traceHeaders.traceparent,
-            payload: { orderId },
-            destinations: ["ec.payment.process.v1"],
-          });
+          if (riskProfile) {
+            if (!localPayment)
+              throw new Error("Checkout payment could not be saved");
+            await enqueueRisk(
+              trx,
+              scope,
+              riskProfile,
+              {
+                schemaVersion: 1,
+                requestId: randomUUID(),
+                externalOrderId: orderId,
+                orderVersion: 1,
+                currency: snapshot.currency,
+                totalMinor: snapshot.totalMinor,
+                customerRef: "synthetic-" + ownerHash,
+                payments: [
+                  {
+                    paymentId: localPayment.id,
+                    method: payment.method,
+                    amountMinor: snapshot.totalMinor,
+                    instrumentRef: payment.instrumentRef,
+                  },
+                ],
+                context: {
+                  deviceRef: riskProfile.deviceRef,
+                  shippingAddressRef: shippingAddressId,
+                },
+              },
+              traceHeaders.traceparent,
+            );
+          } else
+            await enqueueOutbox(trx, scope, {
+              messageId: randomUUID(),
+              type: "payment.process",
+              schemaVersion: 1,
+              aggregateId: orderId,
+              aggregateVersion: 1,
+              correlationId: orderId,
+              traceparent: traceHeaders.traceparent,
+              payload: { orderId },
+              destinations: ["ec.payment.process.v1"],
+            });
           await items.delete();
           return {
             response_status: 201,
@@ -249,7 +285,9 @@ export function createCheckoutStore(
             if (!order) return false;
             const identity = { ...scope, order_id: order.id };
             await finishReservation(trx, scope, order.id, "EXPIRE");
-            const reconcile = order.risk_state === "NOT_REQUIRED";
+            const reconcile = ["NOT_REQUIRED", "APPROVED"].includes(
+              order.risk_state,
+            );
             if (!reconcile) {
               const payment = await trx("payment")
                 .where({ ...identity, state: "PENDING", paid_minor: 0 })

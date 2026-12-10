@@ -9,6 +9,9 @@ import { createPaymentWebhook } from "./payments/webhook";
 import { createServiceAuthorizer } from "./service-auth";
 import { createCheckoutStore } from "./storefront/checkout";
 import { createStorefrontStore } from "./storefront/store";
+import { createRiskClient, loadRiskProfile } from "./risk/client";
+import { riskCallback } from "./risk/routes";
+import { createRiskStore } from "./risk/store";
 import { createTracing } from "./telemetry";
 
 export const serviceName = "ecommerce-api";
@@ -53,20 +56,25 @@ export function createDatabase(databaseUrl: string) {
 export function createRuntime(env: NodeJS.ProcessEnv) {
   const config = loadConfig(env);
   const standalone = env.PAYMENT_MODE === "standalone";
+  const integrated = env.PAYMENT_MODE === "integrated";
+  const riskProfile = integrated ? loadRiskProfile(env) : undefined;
+  const paymentEnabled = standalone || integrated;
   const transport = env.PAYMENT_TRANSPORT ?? "database";
   if (
     (transport !== "database" && transport !== "rabbitmq") ||
-    (transport === "rabbitmq" && !standalone)
+    (transport === "rabbitmq" && !paymentEnabled)
   ) {
-    throw new Error("RabbitMQ payment transport requires standalone mode");
+    throw new Error(
+      "RabbitMQ payment transport requires a configured payment mode",
+    );
   }
   const webhookKey = env.SYNTHETIC_WEBHOOK_SECRET;
   if (
-    (env.PAYMENT_MODE !== undefined && !standalone) ||
-    (standalone && (!webhookKey || !/^[a-fA-F0-9]{64}$/.test(webhookKey)))
+    (env.PAYMENT_MODE !== undefined && !paymentEnabled) ||
+    (paymentEnabled && (!webhookKey || !/^[a-fA-F0-9]{64}$/.test(webhookKey)))
   ) {
     throw new Error(
-      "Standalone payment mode requires a 32-byte hexadecimal webhook secret",
+      "Synthetic payment mode requires a 32-byte hexadecimal webhook secret",
     );
   }
   const authorizeService = createServiceAuthorizer(env, serviceName);
@@ -103,14 +111,46 @@ export function createRuntime(env: NodeJS.ProcessEnv) {
   const tracing = createTracing(serviceName, exporter);
   const pool = createPool(config.databaseUrl);
   const database = createDatabase(config.databaseUrl);
-  const checkout = createCheckoutStore(database, standalone, transport);
-  const payments = standalone
+  const checkout = createCheckoutStore(
+    database,
+    standalone,
+    transport,
+    riskProfile,
+  );
+  const payments = paymentEnabled
     ? createPaymentProcessor(database, createCardSimulator(database))
     : undefined;
   const paymentWebhook =
-    standalone && webhookKey
+    paymentEnabled && webhookKey
       ? createPaymentWebhook(database, Buffer.from(webhookKey, "hex"), logger)
       : undefined;
+  const risk =
+    riskProfile &&
+    createRiskStore(database, riskProfile, () =>
+      logger.warn(
+        { code: "RISK_RECONCILIATION" },
+        "Risk assessment requires reconciliation",
+      ),
+    );
+  const riskClient = riskProfile && createRiskClient(riskProfile);
+  const riskWebhook =
+    riskProfile && risk && riskCallback(riskProfile, risk, logger);
+  let riskTimer: NodeJS.Timeout | undefined;
+  let riskRun: Promise<void> | undefined;
+  function reconcileRisk() {
+    if (!risk || !riskClient) return;
+    riskRun ??= risk
+      .poll(riskClient)
+      .catch(() => {
+        logger.warn(
+          { code: "RISK_SWEEP_FAILED" },
+          "Risk recovery sweep failed",
+        );
+      })
+      .finally(() => {
+        riskRun = undefined;
+      });
+  }
   let expiryTimer: NodeJS.Timeout | undefined;
   let expiryRun: Promise<unknown> | undefined;
   async function processCheckout() {
@@ -159,15 +199,21 @@ export function createRuntime(env: NodeJS.ProcessEnv) {
       ? { localDemo: demoRoutes(database, authorizeDemo, logger) }
       : {}),
     ...(paymentWebhook ? { paymentWebhook } : {}),
+    ...(riskWebhook ? { riskWebhook } : {}),
     startExpiry() {
       if (expiryTimer) return;
       expiryTimer = setInterval(checkExpirations, 5000).unref();
       checkExpirations();
+      if (risk && !riskTimer) {
+        riskTimer = setInterval(reconcileRisk, 250).unref();
+        reconcileRisk();
+      }
     },
     checkReadiness: () => pool.query("SELECT 1"),
     async close() {
       clearInterval(expiryTimer);
-      await expiryRun;
+      clearInterval(riskTimer);
+      await Promise.all([expiryRun, riskRun]);
       await Promise.all([pool.end(), database.destroy()]);
       await tracing.provider.shutdown();
     },
