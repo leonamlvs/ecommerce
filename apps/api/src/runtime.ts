@@ -1,3 +1,5 @@
+import { createOperatorSession } from "./operator-session";
+import { storeAdminRoutes } from "./admin/routes";
 import { ConsoleSpanExporter } from "@opentelemetry/sdk-trace-base";
 import knex from "knex";
 import { Pool } from "pg";
@@ -111,6 +113,11 @@ export function createRuntime(env: NodeJS.ProcessEnv) {
   const tracing = createTracing(serviceName, exporter);
   const pool = createPool(config.databaseUrl);
   const database = createDatabase(config.databaseUrl);
+  const operator = createOperatorSession(
+    env,
+    "ecommerce-operator",
+    "store-operator",
+  );
   const checkout = createCheckoutStore(
     database,
     standalone,
@@ -193,6 +200,12 @@ export function createRuntime(env: NodeJS.ProcessEnv) {
     logger,
     tracer: tracing.tracer,
     authorizeService,
+    ...(operator
+      ? {
+          operator: operator.router,
+          storeAdmin: storeAdminRoutes(database, operator, logger),
+        }
+      : {}),
     storefront: createStorefrontStore(database),
     checkout,
     ...(authorizeDemo

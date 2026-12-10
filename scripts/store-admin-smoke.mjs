@@ -1,0 +1,114 @@
+import assert from "node:assert/strict";
+import { randomBytes, randomUUID } from "node:crypto";
+import { test } from "node:test";
+import { chromium, expect } from "@playwright/test";
+
+test("store operators can view orders and stock; customers cannot", async () => {
+  const origin = process.env.ADMIN_PUBLIC_ORIGIN;
+  assert(origin && new URL(origin).hostname === "127.0.0.1");
+
+  async function call(path, options, status) {
+    const response = await fetch(origin + path, options);
+    assert.equal(response.status, status);
+    return response.json();
+  }
+  const headers = {
+    Authorization: "Bearer " + randomBytes(32).toString("base64url"),
+    "Content-Type": "application/json",
+  };
+  const catalog = await call("/v1/catalog", {}, 200);
+  const sku = catalog.items.find((item) => item.available > 1);
+  assert(sku);
+  await call(
+    "/v1/cart/items/" + sku.id,
+    {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ quantity: 1 }),
+    },
+    200,
+  );
+  const preview = await call("/v1/cart/checkout-preview", { headers }, 200);
+  const { orderId } = await call(
+    "/v1/orders",
+    {
+      method: "POST",
+      headers: {
+        ...headers,
+        "Checkout-Quote": preview.quote,
+        "Idempotency-Key": randomUUID(),
+      },
+      body: JSON.stringify({
+        cartId: preview.cartId,
+        shippingAddressId: "synthetic-address-1",
+        payment: { method: "CARD", instrumentRef: "synthetic-card-1" },
+      }),
+    },
+    201,
+  );
+
+  await call("/v1/admin/orders", {}, 401);
+  const browser = await chromium.launch();
+  async function login(username, password) {
+    assert(password);
+    const page = await browser.newPage();
+    await page.goto(origin + "/admin/");
+    await page.getByRole("link", { name: "Entrar com Keycloak" }).click();
+    await page.locator("#username").fill(username);
+    await page.locator("#password").fill(password);
+    await page.locator("#kc-login").click();
+    return page;
+  }
+  try {
+    const customer = await login(
+      "synthetic-user",
+      process.env.KEYCLOAK_SYNTHETIC_PASSWORD,
+    );
+    await expect(
+      customer.getByText("Seu usuário não tem acesso ao painel."),
+    ).toBeVisible();
+    assert.equal(
+      (await customer.request.get(origin + "/v1/admin/orders")).status(),
+      403,
+    );
+
+    const operator = await login(
+      "synthetic-store-operator",
+      process.env.KEYCLOAK_OPERATOR_PASSWORD,
+    );
+    await expect(operator.getByText(orderId, { exact: true })).toBeVisible();
+    await operator.getByRole("tab", { name: "Estoque" }).click();
+    await expect(
+      operator.getByRole("columnheader", { name: "Disponível" }),
+    ).toBeVisible();
+    const inventory = await operator.request.get(
+      origin + "/v1/admin/inventory",
+    );
+    assert.equal(inventory.status(), 200);
+    const item = (await inventory.json()).data.find((row) => row.id === sku.id);
+    assert(item);
+    assert.equal(item.available, item.physical - item.reserved);
+    assert.equal(
+      (await operator.request.get(origin + "/v1/admin/orders?page=0")).status(),
+      400,
+    );
+    assert.equal(
+      (
+        await operator.request.get(origin + "/v1/admin/orders", {
+          headers: { "X-Demo-Context": "spoof" },
+        })
+      ).status(),
+      403,
+    );
+    await operator.getByRole("button", { name: "Sair" }).click();
+    await expect(
+      operator.getByRole("link", { name: "Entrar com Keycloak" }),
+    ).toBeVisible();
+    assert.equal(
+      (await operator.request.get(origin + "/v1/admin/orders")).status(),
+      401,
+    );
+  } finally {
+    await browser.close();
+  }
+});

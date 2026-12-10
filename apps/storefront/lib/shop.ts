@@ -156,6 +156,7 @@ export const copy = {
     orderTitle: "Detalhes do pedido",
     orderNumber: "Número do pedido",
     orderPending: "Pedido recebido. Aguardando o pagamento simulado.",
+    orderReview: "Pedido em revisão. Aguardando a análise do pagamento.",
     orderCapturing: "Processando o pagamento simulado.",
     orderConfirmed: "Pedido confirmado. Pagamento simulado concluído.",
     orderCancelling:
@@ -238,6 +239,7 @@ export const copy = {
     orderTitle: "Order details",
     orderNumber: "Order number",
     orderPending: "Order received. Awaiting simulated payment.",
+    orderReview: "Order under review. Awaiting payment assessment.",
     orderCapturing: "Processing the simulated payment.",
     orderConfirmed: "Order confirmed. Simulated payment completed.",
     orderCancelling:

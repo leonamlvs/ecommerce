@@ -76,4 +76,5 @@ export type OrderView = {
   currency: "BRL";
   totalMinor: number;
   reservationExpiresAt: string;
+  riskStatus?: "REVIEW";
 };
