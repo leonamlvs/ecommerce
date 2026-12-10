@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import {
-  context,
   propagation,
   ROOT_CONTEXT,
   SpanStatusCode,
@@ -8,11 +7,11 @@ import {
   type Context,
 } from "@opentelemetry/api";
 import type { Knex } from "knex";
+import { enqueueOrderEvent } from "../messaging/commerce-events";
 import {
   type ScopeColumns,
   withOperationScope,
 } from "../persistence/operation-scope";
-import { enqueueOutbox } from "../persistence/transactional-messaging";
 import {
   finishReservation,
   lockActiveReservation,
@@ -70,19 +69,7 @@ async function confirm(
     confirmed_at: now,
     payment_next_at: null,
   });
-  const headers: Record<string, string> = {};
-  propagation.inject(context.active(), headers);
-  await enqueueOutbox(trx, scope, {
-    messageId: randomUUID(),
-    type: "order.confirmed",
-    schemaVersion: 1,
-    aggregateId: order.id,
-    aggregateVersion: order.order_version,
-    correlationId: order.id,
-    traceparent: headers.traceparent,
-    payload: { orderId: order.id },
-    destinations: ["ec.order.confirmed.v1"],
-  });
+  await enqueueOrderEvent(trx, scope, order.id, "order.confirmed");
 }
 
 function financialDeadline(order: Order) {
@@ -367,7 +354,7 @@ async function apply(
     .where({ ...scope, id: attempt.payment_id })
     .forUpdate()
     .first("id");
-  await applyFact(trx, scope, operation, attempt.payment_id, fact);
+  await applyFact(trx, scope, operation, attempt, fact);
   await trx("payment_webhook")
     .where({ ...scope, operation_key: fact.operationKey })
     .whereNull("reconciled_at")

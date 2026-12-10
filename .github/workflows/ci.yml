@@ -94,6 +94,8 @@ jobs:
           JS
       - name: Test the catalog with PostgreSQL and Redis
         run: bash scripts/check-local-catalog-cache.sh
+      - name: Test ordered Kafka events with PostgreSQL
+        run: bash scripts/check-local-kafka.sh
       - name: Test local Keycloak authorization and demo reset
         run: bash scripts/check-local-identity.sh
   risk-integration:

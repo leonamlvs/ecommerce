@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Knex } from "knex";
+import { enqueuePaymentEvent } from "../messaging/commerce-events";
 import type { ScopeColumns } from "../persistence/operation-scope";
 import {
   isReceipt,
@@ -130,9 +131,10 @@ export async function applyFact(
   trx: Knex.Transaction,
   scope: ScopeColumns,
   operation: Operation,
-  paymentId: string,
+  attempt: Attempt,
   fact: PaymentFact,
 ) {
+  const paymentId = attempt.payment_id;
   const money = isReceipt(operation.kind) || operation.kind === "REFUND";
   if (
     fact.operationKey !== operation.id ||
@@ -239,4 +241,14 @@ export async function applyFact(
         .update({ state: fact.kind === "AUTHORIZE" ? "AUTHORIZED" : "VOIDED" });
     }
   }
+  if (money && fact.outcome === "CONFIRMED")
+    await enqueuePaymentEvent(trx, scope, {
+      type: fact.kind === "REFUND" ? "payment.refunded" : "payment.paid",
+      orderId: attempt.order_id,
+      orderVersion: attempt.order_version,
+      paymentId,
+      operationId: operation.id,
+      amountMinor: fact.amountMinor!,
+      currency: fact.currency!,
+    });
 }

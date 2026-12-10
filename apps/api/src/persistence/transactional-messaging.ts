@@ -15,6 +15,7 @@ type OutboxMessage = Readonly<{
   correlationId: string;
   causationId?: string;
   traceparent?: string;
+  streamId?: string;
   payload: Readonly<Record<string, unknown>>;
   destinations: readonly [string, ...string[]];
 }>;
@@ -33,6 +34,7 @@ export async function enqueueOutbox(
     message_id: message.messageId,
     type: message.type,
     schema_version: message.schemaVersion,
+    ...(message.streamId ? { stream_id: message.streamId } : {}),
     aggregate_id: message.aggregateId,
     aggregate_version: message.aggregateVersion,
     correlation_id: message.correlationId,
