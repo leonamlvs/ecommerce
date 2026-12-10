@@ -20,7 +20,7 @@ export default async function OrderPage({
   if (!order) notFound();
   const cart = await readCart();
   const message = {
-    PENDING: t.orderPending,
+    PENDING: order.riskStatus === "REVIEW" ? t.orderReview : t.orderPending,
     CAPTURE_PENDING: t.orderCapturing,
     CONFIRMED: t.orderConfirmed,
     CANCELLATION_PENDING: t.orderCancelling,

@@ -105,7 +105,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: leonamlvs/fraud-engine
-          ref: 52c9637862532175cd08b7043fab2aa0cebbddb4
+          ref: 02cc30820e7aa9df80dbb876c0e849c0272227cc
           path: fraud-engine
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -125,5 +125,7 @@ jobs:
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
           npm run build
-      - name: Test independent APIs over OAuth2, RabbitMQ and signed callbacks
+      - run: npx --no-install playwright install --only-shell chromium
+        working-directory: ecommerce
+      - name: Test independent APIs and the review desk over OAuth2, RabbitMQ and signed callbacks
         run: bash ecommerce/scripts/check-risk-integration.sh "$PWD/fraud-engine"

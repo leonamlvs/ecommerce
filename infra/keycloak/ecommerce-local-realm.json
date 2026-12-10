@@ -95,6 +95,62 @@
         "service:context:read",
         "web-audience"
       ]
+    },
+    {
+      "clientId": "ecommerce-operator",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "secret": "${KEYCLOAK_OPERATOR_CLIENT_SECRET}",
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "implicitFlowEnabled": false,
+      "serviceAccountsEnabled": false,
+      "fullScopeAllowed": true,
+      "redirectUris": ["${KEYCLOAK_OPERATOR_REDIRECT_URI}"],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "access.token.lifespan": "900",
+        "post.logout.redirect.uris": "${KEYCLOAK_OPERATOR_RETURN_URI}"
+      },
+      "defaultClientScopes": [],
+      "optionalClientScopes": [],
+      "protocolMappers": [
+        {
+          "name": "operator subject",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-sub-mapper",
+          "config": {
+            "access.token.claim": "true",
+            "introspection.token.claim": "true"
+          }
+        },
+        {
+          "name": "operator audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.client.audience": "ecommerce-operator",
+            "id.token.claim": "false",
+            "access.token.claim": "true",
+            "introspection.token.claim": "true"
+          }
+        },
+        {
+          "name": "operator roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "config": {
+            "multivalued": "true",
+            "claim.name": "operator_roles",
+            "jsonType.label": "String",
+            "id.token.claim": "false",
+            "access.token.claim": "true",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
     }
   ],
   "clientScopes": [
@@ -173,6 +229,29 @@
           "temporary": false
         }
       ]
+    },
+    {
+      "username": "synthetic-store-operator",
+      "enabled": true,
+      "email": "synthetic-store-operator@example.invalid",
+      "emailVerified": true,
+      "firstName": "Synthetic",
+      "lastName": "Operator",
+      "realmRoles": ["store-operator"],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${KEYCLOAK_OPERATOR_PASSWORD}",
+          "temporary": false
+        }
+      ]
     }
-  ]
+  ],
+  "roles": {
+    "realm": [
+      {
+        "name": "store-operator"
+      }
+    ]
+  }
 }

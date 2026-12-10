@@ -17,12 +17,16 @@ export interface AppDependencies {
   paymentWebhook?: Router;
   riskWebhook?: Router;
   localDemo?: Router;
+  operator?: Router;
+  storeAdmin?: Router;
 }
 
 export function createApp(dependencies: AppDependencies) {
   const app = express();
   app.disable("x-powered-by");
   app.use(requestTelemetry(dependencies.tracer, dependencies.logger));
+  if (dependencies.operator) app.use("/admin", dependencies.operator);
+  if (dependencies.storeAdmin) app.use("/v1/admin", dependencies.storeAdmin);
   if (dependencies.localDemo)
     app.use("/internal/demo/sessions", dependencies.localDemo);
   if (dependencies.riskWebhook)

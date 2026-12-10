@@ -20,7 +20,7 @@ cleanup() {
   fi
   POSTGRES_PORT=57548 "${fe_compose[@]}" down --volumes || result=1
   POSTGRES_PORT=57549 "${ec_compose[@]}" down --volumes || result=1
-  rm -f -- "$scratch"/{grants.json,callbacks.json,fe.log,fe-worker.log,ec-53001.log,ec-53003.log,ec-53004.log}
+  rm -f -- "$scratch"/{grants.json,review-grants.json,callbacks.json,fe.log,fe-worker.log,ec-53001.log,ec-53003.log,ec-53004.log}
   rmdir -- "$scratch"
   exit "$result"
 }
@@ -31,6 +31,12 @@ export POSTGRES_RUNTIME_PASSWORD="$(openssl rand -hex 24)"
 export RABBITMQ_PASSWORD="$(openssl rand -hex 24)"
 export KEYCLOAK_DB_PASSWORD="$(openssl rand -hex 24)"
 export KEYCLOAK_ADMIN_PASSWORD="$(openssl rand -hex 24)"
+export KEYCLOAK_OPERATOR_CLIENT_SECRET="$(openssl rand -hex 24)"
+export KEYCLOAK_OPERATOR_PASSWORD="$(openssl rand -hex 24)"
+export KEYCLOAK_SECOND_OPERATOR_PASSWORD="$(openssl rand -hex 24)"
+export KEYCLOAK_OPERATOR_REDIRECT_URI="http://127.0.0.1:53002/admin/auth/callback"
+export KEYCLOAK_OPERATOR_RETURN_URI="http://127.0.0.1:53002/admin/"
+export ADMIN_REVIEW_GRANTS_FILE="$scratch/review-grants.json"
 export KEYCLOAK_WEB_CLIENT_SECRET="$(openssl rand -hex 24)"
 export KEYCLOAK_API_CLIENT_SECRET="$(openssl rand -hex 24)"
 export KEYCLOAK_SERVICE_A_SECRET="$(openssl rand -hex 24)"
@@ -69,13 +75,18 @@ const { writeFile } = require("node:fs/promises");
   const token = (await response.json()).access_token;
   const subject = JSON.parse(Buffer.from(token.split(".")[1], "base64url")).sub;
   const integration = { tenantId: e.FRAUD_TENANT_ID, integrationId: e.FRAUD_INTEGRATION_ID };
+  await writeFile(e.ADMIN_REVIEW_GRANTS_FILE, JSON.stringify([
+    { ...integration, subject: "389f5c52-ff38-4dbf-9f37-f2089bbbc6f3" },
+    { ...integration, subject: "28af4827-320b-4ce9-bd4a-1b52461db753" },
+  ]), { mode: 0o600 });
   await writeFile(e.SERVICE_AUTH_GRANTS_FILE, JSON.stringify([{ ...integration, clientId: e.FRAUD_CLIENT_ID, subject }]), { mode: 0o600 });
   await writeFile(e.RISK_CALLBACK_TARGETS_FILE, JSON.stringify([{ ...integration, keyId: e.FRAUD_CALLBACK_KEY_ID, secret: e.FRAUD_CALLBACK_SECRET,
     endpoint: "http://127.0.0.1:53001/v1/webhooks/risk" }]), { mode: 0o600 });
 })().catch(error => { console.error(error); process.exitCode = 1; });
 NODE
 
-DATABASE_URL="$FE_RUNTIME_URL" PORT=53002 ASSESSMENT_TRANSPORT=rabbitmq node "$fe/apps/api/dist/main.js" > "$scratch/fe.log" 2>&1 &
+DATABASE_URL="$FE_RUNTIME_URL" PORT=53002 ASSESSMENT_TRANSPORT=rabbitmq ADMIN_PUBLIC_ORIGIN="$FRAUD_ENGINE_URL" ADMIN_OIDC_ISSUER="$SERVICE_AUTH_ISSUER" \
+  node "$fe/apps/api/dist/main.js" > "$scratch/fe.log" 2>&1 &
 pids+=("$!")
 DATABASE_URL="$FE_RUNTIME_URL" ASSESSMENT_TRANSPORT=rabbitmq node "$fe/apps/api/dist/worker.js" > "$scratch/fe-worker.log" 2>&1 &
 pids+=("$!")
@@ -94,6 +105,8 @@ const assert = require("node:assert/strict");
 const { randomBytes, randomUUID } = require("node:crypto");
 const { setTimeout: pause } = require("node:timers/promises");
 const { Client } = require("pg");
+const { chromium, expect } = require("@playwright/test");
+const { readFile, writeFile } = require("node:fs/promises");
 const ec = new Client({ connectionString: process.env.EC_DATABASE_URL });
 const fe = new Client({ connectionString: process.env.FE_RUNTIME_URL });
 async function json(url, headers, status, method = "GET", data) {
@@ -120,7 +133,7 @@ async function checkout(port, auth, mixed = false) {
   return order.orderId;
 }
 const guest = () => "Bearer " + randomBytes(32).toString("base64url");
-async function verify(id, expectedRisk, expectedOrder, paid) {
+async function verify(id, expectedRisk, expectedOrder, paid, receipts = 1) {
   let observed;
   for (let retry = 0; retry < 150; retry++) {
     const { rows: [row] } = await ec.query(`
@@ -135,7 +148,7 @@ async function verify(id, expectedRisk, expectedOrder, paid) {
     `, [id, paid]);
     assert(row);
     observed = [row.risk_state, row.state, row.matched, row.callbacks].join("/");
-    if (row.risk_state === expectedRisk && row.state === expectedOrder && row.callbacks === 1) {
+    if (row.risk_state === expectedRisk && row.state === expectedOrder && row.callbacks === receipts) {
       assert(row.payments > 0);
       assert.equal(row.matched, row.payments);
       assert.equal(row.captures, expectedOrder === "CONFIRMED" ? 1 : 0);
@@ -146,6 +159,98 @@ async function verify(id, expectedRisk, expectedOrder, paid) {
   }
   throw new Error(`Order did not reach ${expectedRisk}/${expectedOrder}. Last risk/order/payment/receipts: ${observed}`);
 }
+async function withRiskScope(operation) {
+  await fe.query("BEGIN");
+  try {
+    await fe.query("SELECT set_config('fraud.tenant_id',$1,true), set_config('fraud.integration_id',$2,true), set_config('fraud.session_id','00000000-0000-0000-0000-000000000000',true), set_config('fraud.generation','0',true)",
+      [process.env.FRAUD_TENANT_ID, process.env.FRAUD_INTEGRATION_ID]);
+    return await operation();
+  } finally {
+    await fe.query("COMMIT");
+  }
+}
+async function finishReview(id) {
+  const origin = process.env.FRAUD_ENGINE_URL;
+  const endpoint = origin + "/v1/admin/review-cases/" + id;
+  assert.equal((await fetch(endpoint)).status, 401);
+  const browser = await chromium.launch();
+  async function signIn(name, password, available = true) {
+    const page = await browser.newPage();
+    await page.goto(origin + "/admin/");
+    await page.getByRole("link", { name: "Entrar com Keycloak" }).click();
+    await page.locator("#username").fill(name);
+    await page.locator("#password").fill(password);
+    await page.locator("#kc-login").click();
+    if (available) await expect(page.getByRole("button", { name: id.slice(0, 8) })).toBeVisible();
+    else await expect(page.getByText("Seu usuário não tem acesso ao painel.")).toBeVisible();
+    return page;
+  }
+  function action(page, data, source = origin) {
+    return page.request.post(endpoint + "/actions", { data, headers: { Origin: source } });
+  }
+  try {
+    const pages = await Promise.all([
+      signIn("synthetic-analyst-a", process.env.KEYCLOAK_OPERATOR_PASSWORD),
+      signIn("synthetic-analyst-b", process.env.KEYCLOAK_SECOND_OPERATOR_PASSWORD),
+    ]);
+    const nonOperator = await signIn("synthetic-user", process.env.KEYCLOAK_SYNTHETIC_PASSWORD, false);
+    assert.equal((await nonOperator.request.get(endpoint)).status(), 403);
+    assert.equal((await action(pages[0], { action: "claim" }, "http://127.0.0.1:1")).status(), 403);
+
+    const registry = process.env.ADMIN_REVIEW_GRANTS_FILE;
+    const originalGrants = await readFile(registry, "utf8");
+    const otherIntegration = JSON.parse(originalGrants);
+    otherIntegration[1].integrationId = "another-isolated-integration";
+    await writeFile(registry, JSON.stringify(otherIntegration));
+    try {
+      assert.equal((await pages[1].request.get(endpoint)).status(), 404);
+      assert.equal((await action(pages[1], { action: "claim" })).status(), 404);
+    } finally {
+      await writeFile(registry, originalGrants);
+    }
+
+    const claimed = await Promise.all(pages.map(page => action(page, { action: "claim" })));
+    assert.deepEqual(claimed.map(response => response.status()).sort(), [200, 409]);
+    const winner = claimed.findIndex(response => response.ok());
+    const first = pages[winner], next = pages[1 - winner];
+    const { fence } = await claimed[winner].json();
+    const renewed = await action(first, { action: "renew", fence });
+    assert.equal(renewed.status(), 200);
+    assert.equal((await renewed.json()).fence, fence);
+    const released = await action(first, { action: "release", fence });
+    assert.equal(released.status(), 200);
+    const reacquired = await action(first, { action: "claim" });
+    assert.equal(reacquired.status(), 200);
+    const active = (await reacquired.json()).fence;
+    assert(active > fence);
+
+    await withRiskScope(() => fe.query("UPDATE review_case SET lease_until = clock_timestamp() - interval '1 second' WHERE assessment_id = $1", [id]));
+    const justification = "Evidências sintéticas revisadas";
+    assert.equal((await action(first, { action: "resolve", fence: active, decision: "DECLINE", justification })).status(), 409);
+    await next.getByRole("button", { name: id.slice(0, 8) }).click();
+    await next.getByRole("button", { name: "Assumir caso" }).click();
+    await expect(next.getByRole("button", { name: "Renovar posse" })).toBeVisible();
+    const detail = await (await next.request.get(endpoint)).json();
+    assert(detail.fence > active);
+    assert.equal((await action(first, { action: "resolve", fence: active, decision: "DECLINE", justification })).status(), 409);
+    await next.getByRole("textbox", { name: "Justificativa" }).fill(justification);
+    await next.getByRole("button", { name: "Aprovar" }).click();
+    await expect(next.getByText("APPROVE · v2")).toBeVisible();
+    await expect(next.getByText(justification, { exact: false })).toBeVisible();
+    assert.equal((await action(next, { action: "resolve", fence: detail.fence, decision: "APPROVE", justification })).status(), 409);
+    const { rows: history } = await withRiskScope(() => fe.query(
+      "SELECT action, decision, justification, actor_subject FROM review_action WHERE assessment_id = $1 ORDER BY position", [id]));
+    assert.deepEqual(history.map(row => row.action), ["CLAIMED", "RENEWED", "RELEASED", "CLAIMED", "EXPIRED", "CLAIMED", "RESOLVED"]);
+    assert.equal(history.at(-1).decision, "APPROVE");
+    assert.equal(history.at(-1).justification, justification);
+    assert(history.at(-1).actor_subject);
+    const { rows: versions } = await withRiskScope(() => fe.query(
+      "SELECT payload->>'decisionVersion' AS version, payload->>'decision' AS decision FROM outbox WHERE assessment_id = $1 AND type = 'risk.decision.v1' ORDER BY aggregate_version", [id]));
+    assert.deepEqual(versions, [{ version: "1", decision: "REVIEW" }, { version: "2", decision: "APPROVE" }]);
+  } finally {
+    await browser.close();
+  }
+}
 (async () => {
   await Promise.all([ec.connect(), fe.connect()]);
   const person = guest();
@@ -154,7 +259,11 @@ async function verify(id, expectedRisk, expectedOrder, paid) {
   // Wait for each acceptance before submitting the next purchase for this customer.
   for (let index = 0; index < 3; index++)
     await verify(await checkout(53001, person), "APPROVED", "CONFIRMED", "PAID");
-  const reviewed = await verify(await checkout(53001, person), "REVIEW", "PENDING", "PENDING");
+  const reviewedOrder = await checkout(53001, person);
+  const reviewed = await verify(reviewedOrder, "REVIEW", "PENDING", "PENDING");
+  const publicReview = await json("http://127.0.0.1:53001/v1/orders/" + reviewedOrder, { Authorization: person }, 200);
+  assert.equal(publicReview.riskStatus, "REVIEW");
+  await json("http://127.0.0.1:53001/v1/orders/" + reviewedOrder, { Authorization: guest() }, 404);
   const declined = await verify(await checkout(53003, guest(), true), "DECLINED", "CANCELLED", "CANCELLED");
   const error = await verify(await checkout(53004, guest()), "ERROR", "PENDING", "PENDING");
   await fe.query("BEGIN");
@@ -164,6 +273,10 @@ async function verify(id, expectedRisk, expectedOrder, paid) {
     WHERE assessment_id = ANY($1::uuid[])`, [[approved, reviewed, declined, error]]);
   assert.deepEqual(new Set(rows.map(row => row.decision ?? row.status)), new Set(["APPROVE", "REVIEW", "DECLINE", "ERROR"]));
   await fe.query("COMMIT");
-  console.log("APPROVE, REVIEW, DECLINE and ERROR verified end to end with OAuth2, signed callbacks and two isolated PostgreSQL databases");
+  await finishReview(reviewed);
+  await verify(reviewedOrder, "APPROVED", "CONFIRMED", "PAID", 2);
+  const final = await json("http://127.0.0.1:53001/v1/orders/" + reviewedOrder, { Authorization: person }, 200);
+  assert.equal(final.riskStatus, undefined);
+  console.log("Automatic outcomes and audited manual approval verified with Keycloak, RabbitMQ and signed callbacks");
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => Promise.allSettled([ec.end(), fe.end()]));
 NODE

@@ -306,17 +306,27 @@ export function createCheckoutStore(
     read(token: string, orderId: string): Promise<OrderView | undefined> {
       return withOperationScope(db, checkoutScope, async (trx, scope) => {
         const row:
-          | (Omit<OrderView, "reservationExpiresAt"> & { expires: Date })
+          | (Omit<OrderView, "reservationExpiresAt" | "riskStatus"> & {
+              expires: Date;
+              risk: string;
+            })
           | undefined = await ownedOrder(trx, scope, token, orderId).first({
           orderId: "orders.id",
           status: "orders.state",
+          risk: "orders.risk_state",
           currency: "orders.currency",
           totalMinor: "orders.total_minor",
           expires: "orders.reservation_expires_at",
         });
         if (!row) return undefined;
-        const { expires, ...view } = row;
-        return { ...view, reservationExpiresAt: expires.toISOString() };
+        const { expires, risk, ...view } = row;
+        return {
+          ...view,
+          reservationExpiresAt: expires.toISOString(),
+          ...(view.status === "PENDING" && risk === "REVIEW"
+            ? { riskStatus: "REVIEW" as const }
+            : {}),
+        };
       });
     },
     cancel(token: string, orderId: string) {

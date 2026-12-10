@@ -9,14 +9,15 @@
   },
   "workspaces": [
     "apps/api",
-    "apps/storefront"
+    "apps/storefront",
+    "apps/admin"
   ],
   "scripts": {
-    "build": "tsc -p apps/api/tsconfig.build.json && npm run build --workspace @ecommerce/storefront",
+    "build": "tsc -p apps/api/tsconfig.build.json && npm run build --workspace @ecommerce/storefront && npm run build --workspace @ecommerce/admin",
     "db:migrate": "node --env-file-if-exists=.env apps/api/dist/persistence/migrate.js",
-    "lint": "eslint apps/api apps/storefront/app apps/storefront/lib apps/storefront/e2e apps/storefront/playwright.config.ts",
-    "format": "prettier --check apps/api apps/storefront/app apps/storefront/lib apps/storefront/e2e apps/storefront/*.json apps/storefront/playwright.config.ts .github infra scripts compose.yaml package.json vitest.config.ts eslint.config.mjs",
-    "typecheck": "tsc --noEmit -p apps/api/tsconfig.json && npm run typecheck --workspace @ecommerce/storefront",
+    "lint": "eslint apps/api apps/storefront/app apps/storefront/lib apps/storefront/e2e apps/storefront/playwright.config.ts apps/admin/src",
+    "format": "prettier --check apps/admin/src apps/admin/*.json apps/admin/*.html apps/admin/*.mjs apps/api apps/storefront/app apps/storefront/lib apps/storefront/e2e apps/storefront/*.json apps/storefront/playwright.config.ts .github infra scripts compose.yaml package.json vitest.config.ts eslint.config.mjs",
+    "typecheck": "tsc --noEmit -p apps/api/tsconfig.json && npm run typecheck --workspace @ecommerce/storefront && npm run typecheck --workspace @ecommerce/admin",
     "test": "vitest run --exclude '**/*.integration.test.ts'",
     "test:integration": "vitest run apps/api/test/readiness.integration.test.ts",
     "test:session": "vitest run apps/api/test/demo-session.integration.test.ts",
