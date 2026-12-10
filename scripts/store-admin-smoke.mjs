@@ -3,7 +3,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { chromium, expect } from "@playwright/test";
 
-test("store operators can view orders and stock; customers cannot", async () => {
+test("store operators can view orders, stock, and sales; customers cannot", async () => {
   const origin = process.env.ADMIN_PUBLIC_ORIGIN;
   assert(origin && new URL(origin).hostname === "127.0.0.1");
 
@@ -48,6 +48,7 @@ test("store operators can view orders and stock; customers cannot", async () => 
   );
 
   await call("/v1/admin/orders", {}, 401);
+  await call("/v1/admin/sales", {}, 401);
   const browser = await chromium.launch();
   async function login(username, password) {
     assert(password);
@@ -71,6 +72,10 @@ test("store operators can view orders and stock; customers cannot", async () => 
       (await customer.request.get(origin + "/v1/admin/orders")).status(),
       403,
     );
+    assert.equal(
+      (await customer.request.get(origin + "/v1/admin/sales")).status(),
+      403,
+    );
 
     const operator = await login(
       "synthetic-store-operator",
@@ -88,6 +93,14 @@ test("store operators can view orders and stock; customers cannot", async () => 
     const item = (await inventory.json()).data.find((row) => row.id === sku.id);
     assert(item);
     assert.equal(item.available, item.physical - item.reserved);
+    await operator.getByRole("tab", { name: "Vendas" }).click();
+    await expect(
+      operator.getByText("A projeção de vendas ainda não foi ativada."),
+    ).toBeVisible();
+    const sales = await operator.request.get(origin + "/v1/admin/sales");
+    assert.equal(sales.status(), 200);
+    assert.equal(sales.headers()["cache-control"], "no-store");
+    assert.deepEqual(await sales.json(), { status: "UNAVAILABLE", data: [] });
     assert.equal(
       (await operator.request.get(origin + "/v1/admin/orders?page=0")).status(),
       400,

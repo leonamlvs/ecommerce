@@ -8,6 +8,7 @@ import type { Knex } from "knex";
 import type { Logger } from "pino";
 import type { OperatorSession } from "../operator-session";
 import { withOperationScope } from "../persistence/operation-scope";
+import { readSalesProjection } from "../sales/model";
 
 const states = [
   "PENDING",
@@ -44,6 +45,9 @@ export function storeAdminRoutes(
       return Number(value);
   }
   const perPage = 20;
+  router.get("/sales", async (_req, res) => {
+    res.json(await readSalesProjection(db));
+  });
   router.get("/orders", async (req, res) => {
     const number = page(req.query.page);
     const state = req.query.state;

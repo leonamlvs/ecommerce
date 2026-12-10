@@ -168,8 +168,18 @@ export function dateTime(value: string, lang: Language) {
 }
 
 export function currency(minor: string | number, lang: Language) {
-  return new Intl.NumberFormat(lang === "pt" ? "pt-BR" : "en", {
+  const format = new Intl.NumberFormat(lang === "pt" ? "pt-BR" : "en", {
     style: "currency",
     currency: "BRL",
-  }).format(Number(minor) / 100);
+  });
+  if (typeof minor === "number") return format.format(minor / 100);
+  const amount = BigInt(minor);
+  const whole = amount / 100n;
+  const cents = ((amount < 0n ? -amount : amount) % 100n)
+    .toString()
+    .padStart(2, "0");
+  return format
+    .formatToParts(whole === 0n && amount < 0n ? -0 : whole)
+    .map((part) => (part.type === "fraction" ? cents : part.value))
+    .join("");
 }
