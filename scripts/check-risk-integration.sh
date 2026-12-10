@@ -6,7 +6,7 @@ fe="$(cd -- "${1:?Pass a built Fraud Engine checkout}" && pwd)"
 scratch="$(mktemp -d)"
 project="$(openssl rand -hex 6)"
 fe_compose=(docker compose --env-file /dev/null -f "$fe/compose.yaml" -p "fe-risk-$project" --profile identity --profile messaging)
-ec_compose=(docker compose --env-file /dev/null -f "$ec/compose.yaml" -p "ec-risk-$project")
+ec_compose=(docker compose --env-file /dev/null -f "$ec/compose.yaml" -p "ec-risk-$project" --profile cache)
 pids=()
 cleanup() {
   local result=$?
@@ -29,6 +29,8 @@ trap cleanup EXIT
 export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
 export POSTGRES_RUNTIME_PASSWORD="$(openssl rand -hex 24)"
 export RABBITMQ_PASSWORD="$(openssl rand -hex 24)"
+export REDIS_PASSWORD="$(openssl rand -hex 24)" REDIS_PORT=57577
+export CATALOG_REDIS_URL="redis://catalog:${REDIS_PASSWORD}@127.0.0.1:57577/0"
 export KEYCLOAK_DB_PASSWORD="$(openssl rand -hex 24)"
 export KEYCLOAK_ADMIN_PASSWORD="$(openssl rand -hex 24)"
 export KEYCLOAK_OPERATOR_CLIENT_SECRET="$(openssl rand -hex 24)"
@@ -56,7 +58,7 @@ export FRAUD_CALLBACK_KEY_ID="m2-risk-key" FRAUD_CALLBACK_SECRET="$(openssl rand
 export SYNTHETIC_WEBHOOK_SECRET="$(openssl rand -hex 32)"
 export NODE_ENV=development HOST=127.0.0.1 PAYMENT_TRANSPORT=database
 
-POSTGRES_PORT=57549 "${ec_compose[@]}" up -d --wait --wait-timeout 65 postgres
+POSTGRES_PORT=57549 "${ec_compose[@]}" up -d --wait --wait-timeout 65 postgres redis
 POSTGRES_PORT=57548 "${fe_compose[@]}" up -d --wait --wait-timeout 90 postgres rabbitmq
 POSTGRES_PORT=57548 "${fe_compose[@]}" up -d --wait --wait-timeout 140 keycloak
 (cd "$fe" && MIGRATION_DATABASE_URL="$FE_ADMIN_URL" npm run db:migrate)

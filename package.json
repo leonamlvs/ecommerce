@@ -25,6 +25,7 @@
     "test:messaging": "vitest run apps/api/test/transactional-messaging.integration.test.ts",
     "test:rabbitmq": "vitest run apps/api/test/rabbitmq.integration.test.ts",
     "test:storefront": "vitest run apps/api/test/storefront.integration.test.ts",
+    "test:catalog-cache": "vitest run apps/api/test/catalog-cache.integration.test.ts",
     "test:checkout": "vitest run apps/api/test/checkout.integration.test.ts",
     "test:risk": "vitest run apps/api/test/risk.integration.test.ts",
     "test:payments": "vitest run apps/api/test/payments.integration.test.ts",
