@@ -8,6 +8,7 @@ import {
   cartCookie,
   changeCart,
   createOrder,
+  requestCancellation,
   tokenFromCookie,
   type CheckoutAttempt,
   type CheckoutIssue,
@@ -63,13 +64,53 @@ export async function updateCart(lang: Language, form: FormData) {
 export async function placeOrder(
   lang: Language,
   attempt: CheckoutAttempt,
+  _previous: CheckoutIssue | null,
+  form: FormData,
 ): Promise<CheckoutIssue> {
+  const method = form.get("payment-method");
+  let payments: Parameters<typeof createOrder>[1];
+  if (method === "PIX") {
+    payments = [{ method: "PIX", amountMinor: attempt.totalMinor }];
+  } else if (method === "MIXED") {
+    const text = String(form.get("pix-amount") ?? "").trim();
+    const [, major, fraction = ""] =
+      /^(\d{1,7})(?:[,.](\d{1,2}))?$/.exec(text) ?? [];
+    const amount = Number(major) * 100 + Number(fraction.padEnd(2, "0"));
+    if (
+      !Number.isSafeInteger(amount) ||
+      amount <= 0 ||
+      amount >= attempt.totalMinor
+    )
+      return "payment";
+    payments = [
+      { method: "PIX", amountMinor: amount },
+      {
+        method: "CARD",
+        amountMinor: attempt.totalMinor - amount,
+        instrumentRef: "synthetic-card-1",
+      },
+    ];
+  } else if (method !== "CARD") {
+    return "payment";
+  }
   let result;
   try {
-    result = await createOrder(attempt);
+    result = await createOrder(attempt, payments);
   } catch {
     return "retry";
   }
   if ("issue" in result) return result.issue;
   redirect(route(`/orders/${encodeURIComponent(result.order.orderId)}`, lang));
+}
+
+export async function cancelOrder(
+  lang: Language,
+  orderId: string,
+): Promise<boolean> {
+  try {
+    if (!(await requestCancellation(orderId))) return true;
+  } catch {
+    return true;
+  }
+  redirect(route(`/orders/${encodeURIComponent(orderId)}`, lang));
 }

@@ -9,12 +9,15 @@ import { createApp } from "../src/app";
 import { createPaymentProcessor } from "../src/payments/processing";
 import {
   type CardSimulator,
+  type Command,
   createCardSimulator,
   type PaymentFact,
 } from "../src/payments/simulator";
+import { createOperation } from "../src/payments/ledger";
 import { createPaymentWebhook } from "../src/payments/webhook";
 import { createCheckoutStore } from "../src/storefront/checkout";
 import { createStorefrontStore } from "../src/storefront/store";
+import type { CheckoutRequest } from "../src/storefront/types";
 
 const scope = {
   session_id: "00000000-0000-0000-0000-000000000000",
@@ -42,6 +45,8 @@ beforeAll(() => {
       logger,
       tracer: trace.getTracer("payment-test"),
       paymentWebhook: createPaymentWebhook(db, secret, logger),
+      checkout: createCheckoutStore(db, true),
+      storefront: createStorefrontStore(db),
     }),
   );
 });
@@ -116,7 +121,7 @@ afterAll(async () => {
   }
 });
 
-async function order(standalone = true) {
+async function order(standalone = true, amount = 1200, pix?: number) {
   const product = randomUUID();
   const sku = randomUUID();
   await db.transaction(async (trx) => {
@@ -137,7 +142,7 @@ async function order(standalone = true) {
       id: sku,
       product_id: product,
       code: sku,
-      price_minor: 1200,
+      price_minor: amount,
       currency: "BRL",
     });
     await trx("inventory").insert({ ...scope, sku_id: sku, physical: 1 });
@@ -150,20 +155,36 @@ async function order(standalone = true) {
   assert(cart.cartId);
   fixtures.push({ cartId: cart.cartId, product, sku });
   const checkout = createCheckoutStore(db, standalone);
-  const created = await checkout.place(
-    token,
-    randomUUID(),
-    {
-      cartId: cart.cartId,
-      shippingAddressId: "synthetic-address-1",
-      payment: { method: "CARD", instrumentRef: "synthetic-card-1" },
-    },
-    cart.quote,
-  );
+  const key = randomUUID();
+  const payment = {
+    method: "CARD" as const,
+    instrumentRef: "synthetic-card-1",
+  };
+  const base = {
+    cartId: cart.cartId,
+    shippingAddressId: "synthetic-address-1" as const,
+  };
+  const request: CheckoutRequest =
+    pix === undefined
+      ? { ...base, payment }
+      : {
+          ...base,
+          payments: [
+            { method: "PIX" as const, amountMinor: pix },
+            ...(pix < amount
+              ? [{ ...payment, amountMinor: amount - pix }]
+              : []),
+          ],
+        };
+  const created = await checkout.place(token, key, request, cart.quote);
   expect(created.response_body.status).toBe("PENDING");
   const id = created.resource_id;
   return {
     id,
+    token,
+    key,
+    request,
+    quote: cart.quote,
     row: () => db("orders").where({ ...scope, id }),
     payment: () =>
       db("payment")
@@ -478,4 +499,322 @@ test("a lost refund response keeps the reservation until the simulator confirms 
       ({ kind }) => kind === "REFUND",
     ),
   ).toHaveLength(1);
+});
+
+async function recordSimulatorResult(
+  command: Command,
+  outcome: PaymentFact["outcome"],
+  amount = command.amount_minor,
+) {
+  await db("sim_card_operation")
+    .insert({
+      ...scope,
+      operation_key: command.id,
+      simulator_payment_id: command.attempt_id,
+      kind: command.kind,
+      amount_minor: amount,
+      outcome,
+      provider_ref: randomUUID(),
+      event_id: randomUUID(),
+      occurred_at: db.fn.now(),
+      receipt_key: command.related_capture_id,
+    })
+    .onConflict(["session_id", "generation", "operation_key"])
+    .ignore();
+  const fact = await simulator.lookup(scope, command.id);
+  assert(fact);
+  return fact;
+}
+
+test("Pix plus card confirms only after both components and keeps reversed input idempotent", async () => {
+  const cart = await order(true, 1200, 500);
+  const components = cart.request.payments;
+  assert(components);
+  const retry = () =>
+    client
+      .post("/v1/orders")
+      .set("Authorization", "Bearer " + cart.token)
+      .set("Idempotency-Key", cart.key)
+      .set("Checkout-Quote", cart.quote!)
+      .send({
+        ...cart.request,
+        payments: components.slice().reverse(),
+      });
+  await retry()
+    .expect(201)
+    .expect(({ body }) => expect(body.orderId).toBe(cart.id));
+
+  const processor = createPaymentProcessor(db, {
+    ...simulator,
+    async execute(scope, command) {
+      if (command.kind === "CAPTURE") throw new Error("Card response delayed");
+      return simulator.execute(scope, command);
+    },
+  });
+  await expect(processor.advance(cart.id)).rejects.toThrow(
+    "Card response delayed",
+  );
+  expect(await cart.row().first()).toMatchObject({
+    state: "CAPTURE_PENDING",
+    confirmed_at: null,
+  });
+  expect(await cart.movements()).toEqual(["RESERVE"]);
+  const payments = () =>
+    db("payment").where("order_id", cart.id).orderBy("method");
+  expect(await payments()).toMatchObject([
+    { method: "CARD", state: "AUTHORIZED", paid_minor: "0" },
+    { method: "PIX", state: "PAID", paid_minor: "500" },
+  ]);
+  const recovery = createPaymentProcessor(db, simulator);
+  await Promise.all([recovery.advance(cart.id), recovery.advance(cart.id)]);
+  expect(await cart.row().first()).toMatchObject({ state: "CONFIRMED" });
+  expect(await payments()).toMatchObject([
+    { method: "CARD", paid_minor: "700" },
+    { method: "PIX", paid_minor: "500" },
+  ]);
+  expect(await cart.movements()).toEqual(["RESERVE", "CONSUME"]);
+});
+
+test("definitive card failures compensate a settled Pix without consuming stock", async () => {
+  const cart = await order(true, 10000, 3500);
+  const processor = createPaymentProcessor(db, {
+    ...simulator,
+    async execute(scope, command) {
+      if (command.kind === "CAPTURE")
+        return recordSimulatorResult(command, "FAILED");
+      return simulator.execute(scope, command);
+    },
+  });
+  await processor.advance(cart.id);
+  expect(await cart.row().first()).toMatchObject({
+    state: "CANCELLED",
+    confirmed_at: null,
+  });
+  expect(await cart.movements()).toEqual(["RESERVE", "RELEASE"]);
+  expect(
+    await db("payment").where("order_id", cart.id).orderBy("method"),
+  ).toMatchObject([
+    { method: "CARD", paid_minor: "0", state: "VOIDED" },
+    {
+      method: "PIX",
+      paid_minor: "3500",
+      refunded_minor: "3500",
+      state: "REFUNDED",
+    },
+  ]);
+  expect(await db("payment_attempt").where("order_id", cart.id)).toHaveLength(
+    3,
+  );
+});
+
+test("buyer cancellation wins against late mixed capture and recovers failed and partial refunds", async () => {
+  const cart = await order(true, 10000, 3000);
+  let capture: PaymentFact | undefined;
+  let failed = false;
+  let partial = false;
+  const stopping = createPaymentProcessor(db, {
+    ...simulator,
+    async execute(scope, command) {
+      const fact = await simulator.execute(scope, command);
+      if (command.kind === "CAPTURE") {
+        capture = fact;
+        throw new Error("Capture response lost");
+      }
+      return fact;
+    },
+  });
+  await expect(stopping.advance(cart.id)).rejects.toThrow(
+    "Capture response lost",
+  );
+  assert(capture);
+  await client
+    .post(`/v1/orders/${cart.id}/cancel`)
+    .set("Authorization", "Bearer " + randomBytes(32).toString("base64url"))
+    .expect(404);
+  await client
+    .post(`/v1/orders/${cart.id}/cancel`)
+    .set("Authorization", "Bearer " + cart.token)
+    .expect(202);
+  await webhook(JSON.stringify(capture)).expect(204);
+  const recovery = createPaymentProcessor(db, {
+    ...simulator,
+    async execute(scope, command) {
+      if (command.kind === "REFUND" && !failed) {
+        failed = true;
+        return recordSimulatorResult(command, "FAILED");
+      }
+      if (command.kind === "REFUND" && !partial) {
+        partial = true;
+        return recordSimulatorResult(
+          command,
+          "CONFIRMED",
+          Math.floor(command.amount_minor / 2),
+        );
+      }
+      return simulator.execute(scope, command);
+    },
+  });
+  await recovery.advance(cart.id);
+  expect(failed && partial).toBe(true);
+  expect(await cart.row().first()).toMatchObject({
+    state: "CANCELLED",
+    confirmed_at: null,
+  });
+  expect(await cart.movements()).toEqual(["RESERVE", "RELEASE"]);
+  expect(
+    await db("payment").where("order_id", cart.id).orderBy("method"),
+  ).toMatchObject([
+    {
+      method: "CARD",
+      paid_minor: "7000",
+      refunded_minor: "7000",
+      refund_reserved_minor: "0",
+    },
+    {
+      method: "PIX",
+      paid_minor: "3000",
+      refunded_minor: "3000",
+      refund_reserved_minor: "0",
+    },
+  ]);
+});
+
+test("late receipt adds 4000 to an existing 6000 reserve and cancellation reserves only the remainder", async () => {
+  const cart = await order(true, 10000);
+  let earlier: Command | undefined;
+  const runner = createPaymentProcessor(db, {
+    ...simulator,
+    async execute(scope, command) {
+      if (command.kind === "CAPTURE" && !earlier) {
+        earlier = command;
+        return recordSimulatorResult(command, "FAILED");
+      }
+      return simulator.execute(scope, command);
+    },
+  });
+  await runner.advance(cart.id);
+  assert(earlier);
+  const previous = earlier;
+  expect(await cart.row().first()).toMatchObject({ state: "CONFIRMED" });
+  const payment = await cart.payment();
+  const original = await db("payment_receipt")
+    .where("payment_id", payment.id)
+    .first();
+  const collected = await db("financial_operation")
+    .where("id", original.operation_id)
+    .first();
+  await db.transaction(async (trx) => {
+    await trx("orders").where("id", cart.id).forUpdate().first("id");
+    await trx("payment")
+      .where("id", payment.id)
+      .increment("refund_reserved_minor", 6000);
+    await trx("payment_receipt")
+      .where("operation_id", original.operation_id)
+      .increment("refund_reserved_minor", 6000);
+    await createOperation(
+      trx,
+      scope,
+      collected.attempt_id,
+      "REFUND",
+      6000,
+      null,
+      original.operation_id,
+    );
+  });
+  await db("sim_card_operation").where("operation_key", previous.id).update({
+    outcome: "CONFIRMED",
+    provider_ref: randomUUID(),
+    event_id: randomUUID(),
+    occurred_at: db.fn.now(),
+  });
+  const late = await simulator.lookup(scope, previous.id);
+  assert(late);
+  await Promise.all([
+    webhook(JSON.stringify(late)).expect(204),
+    webhook(JSON.stringify(late)).expect(204),
+  ]);
+
+  const interrupted = createPaymentProcessor(db, {
+    ...simulator,
+    async execute(scope, command) {
+      if (command.kind === "REFUND")
+        throw new Error("Refund result unavailable");
+      return simulator.execute(scope, command);
+    },
+  });
+  await Promise.allSettled([
+    interrupted.advance(cart.id),
+    interrupted.advance(cart.id),
+    interrupted.advance(cart.id),
+  ]);
+  expect(await cart.row().first()).toMatchObject({ state: "CONFIRMED" });
+  expect(await cart.payment()).toMatchObject({
+    paid_minor: "20000",
+    refunded_minor: "0",
+    refund_reserved_minor: "10000",
+  });
+  const refunds = () =>
+    db("financial_operation")
+      .where("kind", "REFUND")
+      .whereIn(
+        "attempt_id",
+        db("payment_attempt").where("order_id", cart.id).select("id"),
+      )
+      .orderBy("amount_minor")
+      .pluck<number[]>("amount_minor");
+  expect(await refunds()).toEqual([4000, 6000]);
+  expect(
+    await db("financial_fact").where("operation_id", previous.id),
+  ).toHaveLength(2);
+  await client
+    .post(`/v1/orders/${cart.id}/cancel`)
+    .set("Authorization", "Bearer " + cart.token)
+    .expect(202);
+  await client
+    .post(`/v1/orders/${cart.id}/cancel`)
+    .set("Authorization", "Bearer " + cart.token)
+    .expect(202);
+  await Promise.allSettled([
+    interrupted.advance(cart.id),
+    interrupted.advance(cart.id),
+  ]);
+  expect(await cart.payment()).toMatchObject({
+    paid_minor: "20000",
+    refund_reserved_minor: "20000",
+  });
+  expect((await refunds()).reduce((sum, value) => sum + value, 0)).toBe(20000);
+  const processor = createPaymentProcessor(db, simulator);
+  await Promise.all([processor.advance(cart.id), processor.advance(cart.id)]);
+  expect(await cart.row().first()).toMatchObject({ state: "CANCELLED" });
+  expect(await cart.payment()).toMatchObject({
+    paid_minor: "20000",
+    refunded_minor: "20000",
+    refund_reserved_minor: "0",
+  });
+  expect(
+    await db("payment_receipt")
+      .where("payment_id", payment.id)
+      .orderBy("operation_id"),
+  ).toMatchObject([
+    { amount_minor: 10000, refunded_minor: 10000, refund_reserved_minor: 0 },
+    { amount_minor: 10000, refunded_minor: 10000, refund_reserved_minor: 0 },
+  ]);
+  expect(await cart.movements()).toEqual(["RESERVE", "CONSUME", "RESTORE"]);
+});
+
+test("Pix-only settles without a card authorization or capture", async () => {
+  const cart = await order(true, 1400, 1400);
+  await createPaymentProcessor(db, simulator).advance(cart.id);
+  expect(await cart.row().first()).toMatchObject({
+    state: "CONFIRMED",
+    capture_deadline: expect.any(Date),
+  });
+  expect(await cart.payment()).toMatchObject({
+    method: "PIX",
+    paid_minor: "1400",
+  });
+  expect(await cart.operations("financial_operation")).toMatchObject([
+    { kind: "SETTLE", state: "CONFIRMED" },
+  ]);
+  expect(await cart.movements()).toEqual(["RESERVE", "CONSUME"]);
 });

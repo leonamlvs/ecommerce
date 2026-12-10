@@ -139,8 +139,15 @@ export const copy = {
     priceChanged: "Preço atualizado desde que o item foi adicionado.",
     stockChanged: "Quantidade indisponível. Ajuste ou remova o item.",
     cannotReview: "Revise os itens para continuar.",
-    reviewHint:
-      "Compra com cartão sintético. Nenhuma cobrança real será feita.",
+    reviewHint: "Pagamento simulado. Nenhuma cobrança real será feita.",
+    paymentMethod: "Forma de pagamento",
+    payCard: "Cartão",
+    payMixed: "Pix + cartão",
+    pixAmount: "Valor no Pix (R$)",
+    invalidSplit:
+      "Informe um valor no Pix maior que zero e menor que o total. O restante vai no cartão.",
+    cancelOrder: "Cancelar pedido",
+    cancelRetry: "Não foi possível cancelar o pedido. Tente novamente.",
     placeOrder: "Fazer pedido",
     placingOrder: "Registrando pedido…",
     reviewChanged: "O carrinho mudou ou a reserva ficou indisponível.",
@@ -213,8 +220,15 @@ export const copy = {
     priceChanged: "Price changed since you added this item.",
     stockChanged: "Quantity unavailable. Adjust or remove the item.",
     cannotReview: "Review the items before continuing.",
-    reviewHint:
-      "Simulated checkout with a synthetic card. No real charges will be made.",
+    reviewHint: "Simulated payment. No real charges will be made.",
+    paymentMethod: "Payment method",
+    payCard: "Card",
+    payMixed: "Pix + card",
+    pixAmount: "Pix amount (BRL)",
+    invalidSplit:
+      "Enter a Pix amount above zero and below the total. The remainder goes on the card.",
+    cancelOrder: "Cancel order",
+    cancelRetry: "We could not cancel your order. Try again.",
     placeOrder: "Place order",
     placingOrder: "Placing order…",
     reviewChanged:

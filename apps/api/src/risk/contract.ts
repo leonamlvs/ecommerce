@@ -19,14 +19,20 @@ export type AssessmentRequest = {
   currency: "BRL";
   totalMinor: number;
   customerRef: string;
-  payments: [
-    {
-      paymentId: string;
-      method: "CARD";
-      amountMinor: number;
-      instrumentRef: string;
-    },
-  ];
+  payments: (
+    | {
+        paymentId: string;
+        method: "CARD";
+        amountMinor: number;
+        instrumentRef: string;
+      }
+    | {
+        paymentId: string;
+        method: "PIX";
+        amountMinor: number;
+        instrumentRef?: never;
+      }
+  )[];
   context: { deviceRef: string; shippingAddressRef: string };
 };
 

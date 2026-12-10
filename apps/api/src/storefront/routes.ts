@@ -2,7 +2,7 @@ import express, { type ErrorRequestHandler, type Request } from "express";
 import type { Logger } from "pino";
 import { IdempotencyConflict } from "../persistence/idempotency";
 import type { CheckoutStore } from "./checkout";
-import type { CheckoutRequest } from "./types";
+import type { CheckoutRequest, PaymentComponent } from "./types";
 import {
   StorefrontProblem,
   type CatalogQuery,
@@ -85,37 +85,74 @@ export function payloadQuantity(body: unknown, minimum: number) {
   return body.quantity;
 }
 
-function checkoutPayload(body: unknown): CheckoutRequest {
+function object(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function syntheticInstrument(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    /^synthetic-[A-Za-z0-9][A-Za-z0-9._:-]{0,117}$/.test(value)
+  );
+}
+
+function component(value: unknown): PaymentComponent {
   if (
-    !body ||
-    typeof body !== "object" ||
-    Object.keys(body).length !== 3 ||
-    !("cartId" in body) ||
-    typeof body.cartId !== "string" ||
-    !skuIdPattern.test(body.cartId) ||
-    !("shippingAddressId" in body) ||
-    body.shippingAddressId !== "synthetic-address-1" ||
-    !("payment" in body) ||
-    !body.payment ||
-    typeof body.payment !== "object" ||
-    Object.keys(body.payment).length !== 2 ||
-    !("method" in body.payment) ||
-    body.payment.method !== "CARD" ||
-    !("instrumentRef" in body.payment) ||
-    typeof body.payment.instrumentRef !== "string" ||
-    !/^synthetic-[A-Za-z0-9][A-Za-z0-9._:-]{0,117}$/.test(
-      body.payment.instrumentRef,
-    )
+    !object(value) ||
+    typeof value.amountMinor !== "number" ||
+    !Number.isSafeInteger(value.amountMinor) ||
+    value.amountMinor < 1 ||
+    value.amountMinor > 100_000_000
   )
     throw invalid();
-  return {
+  if (
+    value.method === "CARD" &&
+    Object.keys(value).length === 3 &&
+    syntheticInstrument(value.instrumentRef)
+  )
+    return {
+      method: "CARD",
+      amountMinor: value.amountMinor,
+      instrumentRef: value.instrumentRef,
+    };
+  if (value.method === "PIX" && Object.keys(value).length === 2)
+    return { method: "PIX", amountMinor: value.amountMinor };
+  throw invalid();
+}
+
+function checkoutPayload(body: unknown): CheckoutRequest {
+  if (
+    !object(body) ||
+    Object.keys(body).length !== 3 ||
+    typeof body.cartId !== "string" ||
+    !skuIdPattern.test(body.cartId) ||
+    body.shippingAddressId !== "synthetic-address-1"
+  )
+    throw invalid();
+  const base = {
     cartId: body.cartId.toLowerCase(),
-    shippingAddressId: body.shippingAddressId,
-    payment: {
-      method: body.payment.method,
-      instrumentRef: body.payment.instrumentRef,
-    },
+    shippingAddressId: body.shippingAddressId as "synthetic-address-1",
   };
+  if (
+    object(body.payment) &&
+    Object.keys(body.payment).length === 2 &&
+    body.payment.method === "CARD" &&
+    syntheticInstrument(body.payment.instrumentRef)
+  )
+    return {
+      ...base,
+      payment: { method: "CARD", instrumentRef: body.payment.instrumentRef },
+    };
+  if (
+    !Array.isArray(body.payments) ||
+    body.payments.length < 1 ||
+    body.payments.length > 2
+  )
+    throw invalid();
+  const payments = body.payments.map(component);
+  if (new Set(payments.map(({ method }) => method)).size !== payments.length)
+    throw invalid();
+  return { ...base, payments };
 }
 
 export function storefrontRoutes(
@@ -183,6 +220,13 @@ export function storefrontRoutes(
         .location(`/v1/orders/${result.resource_id}`)
         .status(result.response_status)
         .json(result.response_body);
+    });
+    router.post("/orders/:orderId/cancel", async (req, res) => {
+      const token = guestToken(req);
+      if (!skuIdPattern.test(req.params.orderId)) throw invalid();
+      const order = await checkout.cancel(token, req.params.orderId);
+      if (!order) throw new StorefrontProblem(404, "ORDER_NOT_FOUND");
+      res.status(202).json(order);
     });
     router.get("/orders/:orderId", async (req, res) => {
       const token = guestToken(req);

@@ -7,9 +7,9 @@ import { createPaymentOutbox, type PaymentDestination } from "./payment-outbox";
 import { paymentExchange, paymentQueue } from "./rabbitmq";
 
 const jobTypes = {
-  "ec.payment.process.v1": "payment.process",
-  "ec.order.reconcile.v1": "order.expired",
-} satisfies Record<PaymentDestination, string>;
+  "ec.payment.process.v1": ["payment.process"],
+  "ec.order.reconcile.v1": ["order.expired", "order.cancellation.requested"],
+} satisfies Record<PaymentDestination, string[]>;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
 export class InvalidPaymentJob extends Error {}
@@ -43,7 +43,7 @@ export function createPaymentHandler(
     const source = await outbox.read(messageId, destination);
     if (
       !source ||
-      source.type !== jobTypes[destination] ||
+      !jobTypes[destination].includes(source.type) ||
       source.schemaVersion !== 1 ||
       source.correlationId !== correlationId ||
       source.payload.orderId !== source.aggregateId ||

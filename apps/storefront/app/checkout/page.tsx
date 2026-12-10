@@ -59,6 +59,7 @@ export default async function CheckoutPage({
                   cartId: snapshot.cartId,
                   quote: snapshot.quote,
                   key: randomUUID(),
+                  totalMinor: snapshot.totalMinor,
                 }}
               />
             </aside>

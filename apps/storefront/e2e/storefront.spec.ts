@@ -116,3 +116,30 @@ test("mobile catalog responds to category, availability and language controls", 
     await page.evaluate(() => document.documentElement.scrollWidth),
   ).toBeLessThanOrEqual(390);
 });
+
+test("divide o pagamento entre Pix e cartão e solicita cancelamento", async ({
+  page,
+}) => {
+  await page.goto("/?q=Caneca");
+  await page.getByRole("button", { name: "Adicionar Caneca Abrigo" }).click();
+  await page.getByRole("link", { name: /Carrinho\s*1/ }).click();
+  await page.getByRole("link", { name: "Revisar pedido" }).click();
+  await page.getByLabel("Forma de pagamento").selectOption("MIXED");
+  await page.getByLabel("Valor no Pix (R$)").fill("1000");
+  await page.getByRole("button", { name: "Fazer pedido" }).click();
+  await expect(
+    page.getByRole("alert").filter({ hasText: "Informe um valor no Pix" }),
+  ).toBeVisible();
+  await page.getByLabel("Valor no Pix (R$)").fill("20,00");
+  await page.getByRole("button", { name: "Fazer pedido" }).click();
+  await expect(page).toHaveURL(/\/orders\/[0-9a-f-]{36}$/);
+  if (process.env.PAYMENT_MODE === "standalone") {
+    await expect(page.getByRole("status")).toContainText("Pedido confirmado", {
+      timeout: 20_000,
+    });
+  }
+  await page.getByRole("button", { name: "Cancelar pedido" }).click();
+  await expect(page.getByRole("status")).toHaveText("Pedido cancelado.", {
+    timeout: 20_000,
+  });
+});

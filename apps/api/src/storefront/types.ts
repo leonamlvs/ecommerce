@@ -50,11 +50,20 @@ export type CartSnapshot = {
   canReview: boolean;
 };
 
-export type CheckoutRequest = {
+export type PaymentComponent =
+  | { method: "CARD"; amountMinor: number; instrumentRef: string }
+  | { method: "PIX"; amountMinor: number };
+
+type Delivery = {
   cartId: string;
   shippingAddressId: "synthetic-address-1";
-  payment: { method: "CARD"; instrumentRef: string };
 };
+
+export type CheckoutRequest = Delivery &
+  (
+    | { payment: { method: "CARD"; instrumentRef: string }; payments?: never }
+    | { payments: PaymentComponent[]; payment?: never }
+  );
 
 export type OrderView = {
   orderId: string;
