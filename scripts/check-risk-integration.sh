@@ -13,6 +13,7 @@ cleanup() {
   for pid in "${pids[@]}"; do kill -TERM "$pid" 2>/dev/null || true; done
   for pid in "${pids[@]}"; do wait "$pid" || true; done
   if [[ "$result" != 0 ]]; then
+    "${fe_compose[@]}" logs --tail 50 rabbitmq >&2 || true
     for log in "$scratch"/*.log; do
       [[ -f "$log" ]] && tail -30 "$log" >&2
     done
@@ -50,7 +51,8 @@ export SYNTHETIC_WEBHOOK_SECRET="$(openssl rand -hex 32)"
 export NODE_ENV=development HOST=127.0.0.1 PAYMENT_TRANSPORT=database
 
 POSTGRES_PORT=57549 "${ec_compose[@]}" up -d --wait --wait-timeout 65 postgres
-POSTGRES_PORT=57548 "${fe_compose[@]}" up -d --wait --wait-timeout 140 postgres rabbitmq keycloak
+POSTGRES_PORT=57548 "${fe_compose[@]}" up -d --wait --wait-timeout 90 postgres rabbitmq
+POSTGRES_PORT=57548 "${fe_compose[@]}" up -d --wait --wait-timeout 140 keycloak
 (cd "$fe" && MIGRATION_DATABASE_URL="$FE_ADMIN_URL" npm run db:migrate)
 (cd "$ec" && MIGRATION_DATABASE_URL="$EC_DATABASE_URL" npm run db:migrate)
 
