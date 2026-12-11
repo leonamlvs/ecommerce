@@ -5,14 +5,25 @@ ec="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 fe="$(cd -- "${1:?Pass a built Fraud Engine checkout}" && pwd)"
 mode="${2:-test}"
 case "$mode" in
-  test) export KEYCLOAK_OPERATOR_PASSWORD="$(openssl rand -hex 24)" ;;
+  test|trace) export KEYCLOAK_OPERATOR_PASSWORD="$(openssl rand -hex 24)" ;;
   serve) : "${KEYCLOAK_OPERATOR_PASSWORD:?Set a disposable local analyst password}" ;;
-  *) echo 'Expected test or serve' >&2; exit 2 ;;
+  *) echo 'Expected test, trace or serve' >&2; exit 2 ;;
 esac
-scratch="$(mktemp -d)"
 project="$(openssl rand -hex 6)"
 fe_compose=(docker compose --env-file /dev/null -f "$fe/compose.yaml" -p "fe-risk-$project" --profile identity --profile messaging)
 ec_compose=(docker compose --env-file /dev/null -f "$ec/compose.yaml" -p "ec-risk-$project" --profile cache)
+if [[ "$mode" == trace ]]; then
+  ec_compose+=(--profile events)
+  export KAFKA_PORT=31992 KAFKA_BROKERS=127.0.0.1:31992
+  export OTEL_TRACES_EXPORTER=otlp
+  export OTEL_EXPORTER_OTLP_TRACES_ENDPOINT="${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:-http://127.0.0.1:14318/v1/traces}"
+  if [[ ! "$OTEL_EXPORTER_OTLP_TRACES_ENDPOINT" =~ ^http://127\.0\.0\.1:[0-9]{1,5}/v1/traces$ ]]; then
+    echo 'The trace check requires a private loopback OTLP endpoint.' >&2
+    exit 2
+  fi
+fi
+export RISK_SMOKE_MODE="$mode"
+scratch="$(mktemp -d)"
 pids=()
 cleanup() {
   local result=$?
@@ -26,7 +37,7 @@ cleanup() {
   fi
   POSTGRES_PORT=57548 "${fe_compose[@]}" down --volumes || result=1
   POSTGRES_PORT=57549 "${ec_compose[@]}" down --volumes || result=1
-  rm -f -- "$scratch"/{grants.json,review-grants.json,callbacks.json,fe.log,fe-worker.log,ec-53001.log,ec-53003.log,ec-53004.log,storefront.log}
+  rm -f -- "$scratch"/{grants.json,review-grants.json,callbacks.json,fe.log,fe-worker.log,ec-53001.log,ec-53003.log,ec-53004.log,storefront.log,relay.log}
   rmdir -- "$scratch"
   exit "$result"
 }
@@ -79,6 +90,22 @@ POSTGRES_PORT=57548 "${fe_compose[@]}" up -d --wait --wait-timeout 140 keycloak
 (cd "$fe" && MIGRATION_DATABASE_URL="$FE_ADMIN_URL" npm run db:migrate)
 (cd "$ec" && MIGRATION_DATABASE_URL="$EC_DATABASE_URL" npm run db:migrate)
 
+if [[ "$mode" == trace ]]; then
+  POSTGRES_PORT=57549 "${ec_compose[@]}" up -d --wait --wait-timeout 100 kafka
+  for topic in ec.orders.v1 ec.payments.v1; do
+    "${ec_compose[@]}" exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 \
+      --create --if-not-exists --topic "$topic" --replication-factor 1 --partitions 3
+  done
+  sales_password="$(openssl rand -hex 24)"
+  "${ec_compose[@]}" exec -T postgres psql -U ecommerce -d ecommerce -v ON_ERROR_STOP=1 -v "sales_password=$sales_password" <<'SQL'
+ALTER ROLE ecommerce_sales LOGIN PASSWORD :'sales_password';
+SQL
+  export SALES_DATABASE_URL="postgresql://ecommerce_sales:$sales_password@127.0.0.1:57549/ecommerce"
+  node "$ec/apps/api/dist/messaging/kafka-worker.js" sales-rebuild
+  KAFKA_DATABASE_URL="$EC_DATABASE_URL" node "$ec/apps/api/dist/messaging/kafka-worker.js" relay > "$scratch/relay.log" 2>&1 &
+  pids+=("$!")
+fi
+
 node <<'NODE'
 const assert = require("node:assert/strict");
 const { writeFile } = require("node:fs/promises");
@@ -130,7 +157,9 @@ fi
 cd "$ec"
 node <<'NODE'
 const assert = require("node:assert/strict");
+const { spawn } = require("node:child_process");
 const { randomBytes, randomUUID } = require("node:crypto");
+const { once } = require("node:events");
 const { setTimeout: pause } = require("node:timers/promises");
 const { Client } = require("pg");
 const { chromium, expect } = require("@playwright/test");
@@ -144,7 +173,7 @@ async function json(url, headers, status, method = "GET", data) {
   assert.equal(response.status, status);
   return response.json();
 }
-async function checkout(port, auth, mixed = false) {
+async function checkout(port, auth, mixed = false, traceparent) {
   const base = `http://127.0.0.1:${port}/v1`;
   const catalog = await json(base + "/catalog", {}, 200);
   const sku = catalog.items.find(item => item.available > 1).id;
@@ -156,7 +185,7 @@ async function checkout(port, auth, mixed = false) {
   const tender = mixed
     ? { payments: [{ method: "PIX", amountMinor: pix }, { ...card, amountMinor: current.totalMinor - pix }] }
     : { payment: card };
-  const order = await json(base + "/orders", { ...headers, "Checkout-Quote": current.quote, "Idempotency-Key": randomUUID() }, 201, "POST", {
+  const order = await json(base + "/orders", { ...headers, "Checkout-Quote": current.quote, "Idempotency-Key": randomUUID(), ...(traceparent ? { traceparent } : {}) }, 201, "POST", {
     cartId: current.cartId, shippingAddressId: "synthetic-address-1", ...tender,
   });
   assert.equal(order.status, "PENDING");
@@ -373,9 +402,46 @@ async function verifyDispute(orderId, assessmentId) {
     await db.destroy();
   }
 }
+async function tracedCheckout() {
+  const traceId = randomBytes(16).toString("hex");
+  const parentId = randomBytes(8).toString("hex");
+  const id = await checkout(53001, guest(), true, `00-${traceId}-${parentId}-01`);
+  await verify(id, "APPROVED", "CONFIRMED", "PAID");
+  const projectionState = async () => (await ec.query(`
+    SELECT confirmed, traceparent, EXISTS (
+      SELECT FROM sales_projection_record AS record
+      JOIN sales_projection_state AS state ON state.active_build = record.build_id
+      WHERE record.message_id = source.message_id
+    ) AS projected
+    FROM sales_event_source AS source WHERE aggregate_id = $1 AND type = 'order.confirmed'
+  `, [id])).rows[0];
+  await expect.poll(async () => (await projectionState())?.confirmed, { timeout: 15_000 }).toBe(true);
+  const behind = await projectionState();
+  assert.equal(behind.projected, false);
+  assert.equal(behind.traceparent.split("-")[1], traceId);
+  console.log("Projected order absent while the projector is stopped, although Kafka acknowledged the outbox event.");
+  const projector = spawn(process.execPath, ["apps/api/dist/messaging/kafka-worker.js", "sales"], { stdio: "inherit" });
+  const exit = once(projector, "exit");
+  try {
+    await expect.poll(async () => (await projectionState())?.projected, { timeout: 20_000 }).toBe(true);
+    await expect.poll(async () => (await ec.query(`
+      SELECT paid_minor = gross_minor AND gross_minor > 0 AS reconciled
+      FROM sales_daily WHERE confirmed_count = 1
+    `)).rows[0]?.reconciled, { timeout: 15_000 }).toBe(true);
+  } finally {
+    if (projector.exitCode === null) projector.kill("SIGTERM");
+    assert.deepEqual(await exit, [0, null]);
+  }
+  await verify(id, "APPROVED", "CONFIRMED", "PAID");
+  console.log("CHECKOUT_TRACE_ID=" + traceId);
+}
 let visitorBrowser;
 (async () => {
   await Promise.all([ec.connect(), fe.connect()]);
+  if (process.env.RISK_SMOKE_MODE === "trace") {
+    await tracedCheckout();
+    return;
+  }
   const person = guest();
   const first = await checkout(53001, person, true);
   const approved = await verify(first, "APPROVED", "CONFIRMED", "PAID");
@@ -409,3 +475,10 @@ let visitorBrowser;
   console.log("Automatic and manual decisions and late dispute feedback verified with Keycloak, RabbitMQ and PostgreSQL");
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => Promise.allSettled([ec.end(), fe.end(), visitorBrowser?.close()]));
 NODE
+
+if [[ "$mode" == trace && "${DEMO_CHECK_RESTORE:-0}" == 1 ]]; then
+  for pid in "${pids[@]}"; do kill -TERM "$pid" 2>/dev/null || true; done
+  for pid in "${pids[@]}"; do wait "$pid" || true; done
+  pids=()
+  bash "$ec/scripts/check-risk-restore.sh" "$project"
+fi
