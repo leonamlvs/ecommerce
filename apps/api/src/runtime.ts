@@ -87,13 +87,21 @@ export function createRuntime(env: NodeJS.ProcessEnv) {
   }
   const authorizeService = createServiceAuthorizer(env, serviceName);
   const demoEnabled = env.LOCAL_DEMO_RESET === "enabled";
+  const coordinatedDemoEnabled = env.LOCAL_DEMO_COORDINATOR === "enabled";
   const authorizeDemo = demoEnabled
     ? createServiceAuthorizer(env, serviceName, "demo:reset")
     : undefined;
-  const demoDatabaseUrl = demoEnabled ? new URL(config.databaseUrl) : undefined;
+  const authorizeCoordinator = coordinatedDemoEnabled
+    ? createServiceAuthorizer(env, serviceName, "demo:coordinate")
+    : undefined;
+  const demoDatabaseUrl =
+    demoEnabled || coordinatedDemoEnabled
+      ? new URL(config.databaseUrl)
+      : undefined;
   if (
-    demoEnabled &&
-    (!authorizeDemo ||
+    demoDatabaseUrl &&
+    ((demoEnabled && !authorizeDemo) ||
+      (coordinatedDemoEnabled && !authorizeCoordinator) ||
       env.NODE_ENV === "production" ||
       !["127.0.0.1", "::1"].includes(config.host) ||
       !["127.0.0.1", "localhost", "[::1]"].includes(
@@ -239,6 +247,16 @@ export function createRuntime(env: NodeJS.ProcessEnv) {
     checkout,
     ...(authorizeDemo
       ? { localDemo: demoRoutes(database, authorizeDemo, logger) }
+      : {}),
+    ...(authorizeCoordinator
+      ? {
+          coordinatedDemo: demoRoutes(
+            database,
+            authorizeCoordinator,
+            logger,
+            true,
+          ),
+        }
       : {}),
     ...(paymentWebhook ? { paymentWebhook } : {}),
     ...(riskWebhook ? { riskWebhook } : {}),

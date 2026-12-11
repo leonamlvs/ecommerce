@@ -12,6 +12,7 @@ import {
 } from "../storefront/routes";
 import { StorefrontProblem, createStorefrontStore } from "../storefront/store";
 import { LocalDemoProblem, createLocalDemo } from "./reset";
+import { coordinateDemo, coordinatedCommand } from "./coordinated";
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const params = "/:sessionId";
@@ -53,6 +54,7 @@ export function demoRoutes(
   db: Knex,
   authorize: AuthorizeService,
   logger: Logger,
+  coordinated = false,
 ) {
   const router = express.Router();
   const demo = createLocalDemo(db);
@@ -68,6 +70,7 @@ export function demoRoutes(
     res.locals.ownerHash = createHash("sha256")
       .update(
         JSON.stringify([
+          ...(coordinated ? ["coordinator"] : []),
           decision.body.integrationId,
           decision.identity.clientId,
           decision.identity.subject,
@@ -77,30 +80,43 @@ export function demoRoutes(
     next();
   });
 
-  router.put(params, async (req, res) => {
-    res.json(
-      await demo.bootstrap(
-        sessionId(req.params.sessionId),
-        res.locals.ownerHash as string,
-      ),
-    );
-  });
+  if (coordinated) {
+    router.post(`${params}/reset/:phase`, json, async (req, res) => {
+      res.json(
+        await coordinateDemo(
+          db,
+          sessionId(req.params.sessionId),
+          res.locals.ownerHash as string,
+          coordinatedCommand(req.params.phase, req.body),
+        ),
+      );
+    });
+  } else {
+    router.put(params, async (req, res) => {
+      res.json(
+        await demo.bootstrap(
+          sessionId(req.params.sessionId),
+          res.locals.ownerHash as string,
+        ),
+      );
+    });
+    router.post(`${params}/reset`, json, async (req, res) => {
+      const request = resetRequest(req.body as unknown);
+      res.json(
+        await demo.reset(
+          sessionId(req.params.sessionId),
+          res.locals.ownerHash as string,
+          request.resetId,
+          request.expectedGeneration,
+        ),
+      );
+    });
+  }
   router.get(params, async (req, res) => {
     res.json(
       await demo.read(
         sessionId(req.params.sessionId),
         res.locals.ownerHash as string,
-      ),
-    );
-  });
-  router.post(`${params}/reset`, json, async (req, res) => {
-    const request = resetRequest(req.body as unknown);
-    res.json(
-      await demo.reset(
-        sessionId(req.params.sessionId),
-        res.locals.ownerHash as string,
-        request.resetId,
-        request.expectedGeneration,
       ),
     );
   });
