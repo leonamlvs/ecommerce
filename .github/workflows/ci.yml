@@ -121,11 +121,12 @@ jobs:
           cache-dependency-path: |
             ecommerce/package-lock.json
             fraud-engine/package-lock.json
-      - name: Build e-commerce API from its lockfile
+      - name: Build e-commerce API and storefront from the lockfile
         working-directory: ecommerce
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
           npx --no-install tsc -p apps/api/tsconfig.build.json
+          NEXT_TELEMETRY_DISABLED=1 npm run build --workspace @ecommerce/storefront
       - name: Build Fraud Engine from its lockfile
         working-directory: fraud-engine
         run: |
