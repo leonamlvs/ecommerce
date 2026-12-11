@@ -1,6 +1,5 @@
 import { randomInt } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { ConsoleSpanExporter } from "@opentelemetry/sdk-trace-base";
 import pino from "pino";
 import {
   consumePayments,
@@ -14,7 +13,7 @@ import {
   rabbitEndpoint,
 } from "../messaging/rabbitmq";
 import { createDatabase, loadConfig } from "../runtime";
-import { createTracing } from "../telemetry";
+import { createRuntimeTracing } from "../telemetry";
 import { createPaymentProcessor } from "./processing";
 import { createCardSimulator } from "./simulator";
 
@@ -32,11 +31,9 @@ async function main() {
     base: { service: "ecommerce-payments-worker" },
     timestamp: pino.stdTimeFunctions.isoTime,
   });
-  const tracing = createTracing(
+  const tracing = createRuntimeTracing(
     "ecommerce-payments-worker",
-    process.env.OTEL_TRACES_EXPORTER === "console"
-      ? new ConsoleSpanExporter()
-      : undefined,
+    process.env,
   );
   const processor = createPaymentProcessor(db, createCardSimulator(db));
   const receive = createPaymentHandler(db, processor.advance);

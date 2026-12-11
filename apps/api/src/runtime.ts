@@ -1,6 +1,5 @@
 import { createOperatorSession } from "./operator-session";
 import { storeAdminRoutes } from "./admin/routes";
-import { ConsoleSpanExporter } from "@opentelemetry/sdk-trace-base";
 import knex from "knex";
 import { Pool } from "pg";
 import pino from "pino";
@@ -19,7 +18,7 @@ import {
 } from "./risk/client";
 import { riskCallback } from "./risk/routes";
 import { createRiskStore } from "./risk/store";
-import { createTracing } from "./telemetry";
+import { createRuntimeTracing } from "./telemetry";
 import { createDisputeStore } from "./disputes/store";
 
 export const serviceName = "ecommerce-api";
@@ -120,11 +119,7 @@ export function createRuntime(env: NodeJS.ProcessEnv) {
     },
     timestamp: pino.stdTimeFunctions.isoTime,
   });
-  const exporter =
-    env.OTEL_TRACES_EXPORTER === "console"
-      ? new ConsoleSpanExporter()
-      : undefined;
-  const tracing = createTracing(serviceName, exporter);
+  const tracing = createRuntimeTracing(serviceName, env);
   const pool = createPool(config.databaseUrl);
   const database = createDatabase(config.databaseUrl);
   const operator = createOperatorSession(

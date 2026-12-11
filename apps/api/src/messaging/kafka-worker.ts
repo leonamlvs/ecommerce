@@ -3,6 +3,7 @@ import knex from "knex";
 import { Partitioners } from "kafkajs";
 import { SalesReplayError } from "../sales/model";
 import { rebuildSalesProjection, tailSalesProjection } from "../sales/replay";
+import { createRuntimeTracing } from "../telemetry";
 import {
   createKafkaRelay,
   kafkaClient,
@@ -36,6 +37,7 @@ async function main() {
   )
     throw new Error("Invalid Kafka worker configuration");
 
+  const tracing = createRuntimeTracing("ecommerce-kafka-" + mode, process.env);
   const db = knex({
     client: "pg",
     connection,
@@ -122,7 +124,7 @@ async function main() {
   } finally {
     process.removeListener("SIGTERM", shutdown);
     process.removeListener("SIGINT", shutdown);
-    await db.destroy();
+    await Promise.all([db.destroy(), tracing.provider.shutdown()]);
   }
 }
 
