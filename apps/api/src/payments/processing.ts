@@ -4,11 +4,11 @@ import {
   ROOT_CONTEXT,
   SpanStatusCode,
   trace,
-  type Context,
 } from "@opentelemetry/api";
 import type { Knex } from "knex";
 import { enqueueOrderEvent } from "../messaging/commerce-events";
 import {
+  standaloneScope,
   type ScopeColumns,
   withOperationScope,
 } from "../persistence/operation-scope";
@@ -364,7 +364,33 @@ async function apply(
 export function createPaymentProcessor(db: Knex, simulator: CardSimulator) {
   const tracer = trace.getTracer("ecommerce.payments");
   async function advance(orderId: string) {
-    let parent: Context | undefined;
+    const source = await db("outbox")
+      .where({
+        ...standaloneScope,
+        aggregate_id: orderId,
+        type: "payment.process",
+      })
+      .first<{ traceparent: string | null }>("traceparent");
+    const parent = source?.traceparent
+      ? propagation.extract(ROOT_CONTEXT, { traceparent: source.traceparent })
+      : ROOT_CONTEXT;
+    return tracer.startActiveSpan(
+      "payment.reconcile",
+      {},
+      parent,
+      async (span) => {
+        try {
+          await reconcile(orderId);
+        } catch (error) {
+          span.setStatus({ code: SpanStatusCode.ERROR });
+          throw error;
+        } finally {
+          span.end();
+        }
+      },
+    );
+  }
+  async function reconcile(orderId: string) {
     for (let step = 0; step < 12; step++) {
       const intent = await withOperationScope(
         db,
@@ -377,16 +403,6 @@ export function createPaymentProcessor(db: Knex, simulator: CardSimulator) {
       if (intent === "continue") continue;
       if (!intent) return;
       const { scope, command, lookupOnly } = intent;
-      if (!parent) {
-        const source = await db("outbox")
-          .where({ ...scope, aggregate_id: orderId, type: "payment.process" })
-          .first<{ traceparent: string | null }>("traceparent");
-        parent = source?.traceparent
-          ? propagation.extract(ROOT_CONTEXT, {
-              traceparent: source.traceparent,
-            })
-          : ROOT_CONTEXT;
-      }
       await tracer.startActiveSpan(
         "payment.synthetic",
         {
@@ -395,7 +411,6 @@ export function createPaymentProcessor(db: Knex, simulator: CardSimulator) {
             "payment.operation": command.kind,
           },
         },
-        parent,
         async (span) => {
           try {
             const stored = await simulator.lookup(scope, command.id);

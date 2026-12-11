@@ -1,5 +1,13 @@
 import type { Knex } from "knex";
 import { createHash } from "node:crypto";
+import {
+  propagation,
+  ROOT_CONTEXT,
+  SpanKind,
+  SpanStatusCode,
+  trace,
+  type Span,
+} from "@opentelemetry/api";
 import { eventHash, type KafkaEvent } from "../messaging/kafka-event";
 import {
   decodeKafkaEvent,
@@ -108,95 +116,128 @@ async function accumulate(
     );
 }
 
-export function ingestSalesRecord(
+export async function ingestSalesRecord(
   db: Knex,
   build: BuildFence,
   position: RecordPosition,
   kafkaKey?: string,
   value?: string,
 ) {
-  return db.transaction(async (trx): Promise<"stored" | "pause"> => {
-    const current = await builds(trx)
-      .where({ id: build.id })
-      .forUpdate()
-      .first();
-    if (
-      !current ||
-      current.fence !== build.fence ||
-      current.paused ||
-      current.error_code ||
-      (current.status !== "BUILDING" && current.status !== "ACTIVE")
-    )
-      return "pause";
+  let span: Span | undefined;
+  const startTime = Date.now();
+  try {
+    const result = await db.transaction(
+      async (trx): Promise<"stored" | "pause"> => {
+        const current = await builds(trx)
+          .where({ id: build.id })
+          .forUpdate()
+          .first();
+        if (
+          !current ||
+          current.fence !== build.fence ||
+          current.paused ||
+          current.error_code ||
+          (current.status !== "BUILDING" && current.status !== "ACTIVE")
+        )
+          return "pause";
 
-    async function block(error: string) {
-      await builds(trx).where({ id: build.id }).update({ error_code: error });
-      return "pause" as const;
-    }
+        async function block(error: string) {
+          await builds(trx)
+            .where({ id: build.id })
+            .update({ error_code: error });
+          return "pause" as const;
+        }
 
-    const key = {
-      build_id: build.id,
-      topic: position.topic,
-      partition_id: position.partition,
-    };
-    const checkpoint = await partitions(trx, build.id)
-      .where({ topic: position.topic, partition_id: position.partition })
-      .first();
-    if (!checkpoint) return block("PARTITION_CHANGED");
-    const offset = BigInt(position.offset);
-    const next = BigInt(checkpoint.next_offset);
-    if (
-      current.status === "BUILDING" &&
-      offset >= BigInt(checkpoint.cut_offset)
-    )
-      return "pause";
-    if (offset > next) return block("OFFSET_GAP");
-
-    const event = decodeKafkaEvent(position.topic, kafkaKey, value);
-    if (!event) return block("INVALID_EVENT");
-    const hash = eventHash(event);
-    if (offset < next) {
-      const receipt = await records(trx)
-        .where({ ...key, broker_offset: position.offset })
-        .first();
-      return receipt?.message_id === event.messageId &&
-        receipt.canonical_hash === hash
-        ? "stored"
-        : block("OFFSET_CONFLICT");
-    }
-    if (!(await isSourceEvent(trx, event))) return block("OUTBOX_MISMATCH");
-
-    const result = await persistKafkaEvent(
-      trx,
-      groupFor(build.id),
-      position,
-      event,
-      (tx, applied) => accumulate(tx, build.id, applied),
-    );
-    if (result === "blocked") {
-      const incident = await trx("public.kafka_partition_block")
-        .where({
-          consumer_group: groupFor(build.id),
+        const key = {
+          build_id: build.id,
           topic: position.topic,
-          partition: position.partition,
-        })
-        .first("reason");
-      return block(incident?.reason ?? "STREAM_BLOCKED");
-    }
-    await records(trx).insert({
-      ...key,
-      broker_offset: position.offset,
-      message_id: event.messageId,
-      canonical_hash: hash,
-    });
-    await partitions(trx, build.id)
-      .where({ topic: position.topic, partition_id: position.partition })
-      .update({
-        next_offset: (offset + 1n).toString(),
-        processed_at: trx.fn.now(),
-      });
-    return "stored";
-  });
+          partition_id: position.partition,
+        };
+        const checkpoint = await partitions(trx, build.id)
+          .where({ topic: position.topic, partition_id: position.partition })
+          .first();
+        if (!checkpoint) return block("PARTITION_CHANGED");
+        const offset = BigInt(position.offset);
+        const next = BigInt(checkpoint.next_offset);
+        if (
+          current.status === "BUILDING" &&
+          offset >= BigInt(checkpoint.cut_offset)
+        )
+          return "pause";
+        if (offset > next) return block("OFFSET_GAP");
+
+        const event = decodeKafkaEvent(position.topic, kafkaKey, value);
+        if (!event) return block("INVALID_EVENT");
+        const hash = eventHash(event);
+        if (offset < next) {
+          const receipt = await records(trx)
+            .where({ ...key, broker_offset: position.offset })
+            .first();
+          return receipt?.message_id === event.messageId &&
+            receipt.canonical_hash === hash
+            ? "stored"
+            : block("OFFSET_CONFLICT");
+        }
+        if (!(await isSourceEvent(trx, event))) return block("OUTBOX_MISMATCH");
+
+        const parent = event.traceparent
+          ? propagation.extract(ROOT_CONTEXT, {
+              traceparent: event.traceparent,
+            })
+          : ROOT_CONTEXT;
+        span = trace.getTracer("ecommerce.sales").startSpan(
+          current.status === "ACTIVE" ? "sales.project" : "sales.rebuild",
+          {
+            startTime,
+            kind: SpanKind.CONSUMER,
+            attributes: {
+              "messaging.system": "kafka",
+              "messaging.destination.name": position.topic,
+              "sales.event.type": event.type,
+            },
+          },
+          parent,
+        );
+        const result = await persistKafkaEvent(
+          trx,
+          groupFor(build.id),
+          position,
+          event,
+          (tx, applied) => accumulate(tx, build.id, applied),
+        );
+        if (result === "blocked") {
+          const incident = await trx("public.kafka_partition_block")
+            .where({
+              consumer_group: groupFor(build.id),
+              topic: position.topic,
+              partition: position.partition,
+            })
+            .first("reason");
+          return block(incident?.reason ?? "STREAM_BLOCKED");
+        }
+        await records(trx).insert({
+          ...key,
+          broker_offset: position.offset,
+          message_id: event.messageId,
+          canonical_hash: hash,
+        });
+        await partitions(trx, build.id)
+          .where({ topic: position.topic, partition_id: position.partition })
+          .update({
+            next_offset: (offset + 1n).toString(),
+            processed_at: trx.fn.now(),
+          });
+        return "stored";
+      },
+    );
+    if (result === "pause") span?.setStatus({ code: SpanStatusCode.ERROR });
+    return result;
+  } catch (error) {
+    span?.setStatus({ code: SpanStatusCode.ERROR });
+    throw error;
+  } finally {
+    span?.end();
+  }
 }
 
 export async function captureConfirmedEvents(db: Knex, buildId: string) {
