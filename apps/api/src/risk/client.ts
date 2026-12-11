@@ -1,3 +1,4 @@
+import type { Feedback } from "../disputes/contract";
 import {
   id,
   parseAssessment,
@@ -93,7 +94,7 @@ export function loadRiskProfile(env: NodeJS.ProcessEnv): RiskProfile {
 
 export class PermanentRiskError extends Error {}
 
-export function createRiskClient(profile: RiskProfile) {
+function createRiskAccess(profile: RiskProfile, scopes: string) {
   let token: { value: string; refreshAt: number } | undefined;
   let refreshing: Promise<string> | undefined;
   async function authenticate() {
@@ -105,7 +106,7 @@ export function createRiskClient(profile: RiskProfile) {
         grant_type: "client_credentials",
         client_id: profile.clientId,
         client_secret: profile.clientSecret,
-        scope: "identity-audience assessments:read assessments:write",
+        scope: scopes,
       }),
     });
     if (!response.ok) {
@@ -138,6 +139,20 @@ export function createRiskClient(profile: RiskProfile) {
     return refreshing;
   }
 
+  return {
+    accessToken,
+    invalidate(access: string) {
+      if (token?.value === access) token = undefined;
+    },
+  };
+}
+
+export function createRiskClient(profile: RiskProfile) {
+  const { accessToken, invalidate } = createRiskAccess(
+    profile,
+    "identity-audience assessments:read assessments:write",
+  );
+
   async function request(
     url: URL,
     init: RequestInit,
@@ -157,7 +172,7 @@ export function createRiskClient(profile: RiskProfile) {
     });
     if (response.status !== (receipt ? 202 : 200)) {
       await response.body?.cancel();
-      if (response.status === 401 && token?.value === access) token = undefined;
+      if (response.status === 401) invalidate(access);
       if (response.status === 404 && !receipt) return;
       if ([400, 403, 409, 413].includes(response.status))
         throw new PermanentRiskError("Risk service rejected the intent");
@@ -197,3 +212,43 @@ export function createRiskClient(profile: RiskProfile) {
 }
 
 export type RiskClient = ReturnType<typeof createRiskClient>;
+
+export function createFeedbackClient(profile: RiskProfile) {
+  const { accessToken, invalidate } = createRiskAccess(
+    profile,
+    "identity-audience assessments:feedback",
+  );
+  return async (
+    feedback: Feedback,
+    key: string,
+    traceparent?: string,
+  ): Promise<void> => {
+    const access = await accessToken();
+    const response = await fetch(new URL("/v1/feedback", profile.endpoint), {
+      method: "POST",
+      redirect: "error",
+      signal: AbortSignal.timeout(1600),
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer " + access,
+        "Idempotency-Key": key,
+        ...(traceparent ? { traceparent } : {}),
+      },
+      body: JSON.stringify(feedback),
+    });
+    if (response.status !== 200) {
+      await response.body?.cancel();
+      if (response.status === 401) invalidate(access);
+      if ([400, 403, 404, 409, 413, 422].includes(response.status))
+        throw new PermanentRiskError("Risk service rejected feedback");
+      throw new Error("Feedback delivery unavailable");
+    }
+    const receipt: unknown = await response.json();
+    if (
+      !record(receipt) ||
+      receipt.externalFeedbackId !== feedback.externalFeedbackId ||
+      receipt.revision !== feedback.revision
+    )
+      throw new PermanentRiskError("Invalid feedback receipt");
+  };
+}

@@ -12,10 +12,15 @@ import { createServiceAuthorizer } from "./service-auth";
 import { createCheckoutStore } from "./storefront/checkout";
 import { createStorefrontStore } from "./storefront/store";
 import { createCatalogCache } from "./storefront/catalog-cache";
-import { createRiskClient, loadRiskProfile } from "./risk/client";
+import {
+  createFeedbackClient,
+  createRiskClient,
+  loadRiskProfile,
+} from "./risk/client";
 import { riskCallback } from "./risk/routes";
 import { createRiskStore } from "./risk/store";
 import { createTracing } from "./telemetry";
+import { createDisputeStore } from "./disputes/store";
 
 export const serviceName = "ecommerce-api";
 
@@ -141,22 +146,41 @@ export function createRuntime(env: NodeJS.ProcessEnv) {
       ),
     );
   const riskClient = riskProfile && createRiskClient(riskProfile);
+  const disputes = createDisputeStore(database, riskProfile);
+  const feedback = riskProfile && createFeedbackClient(riskProfile);
   const riskWebhook =
     riskProfile && risk && riskCallback(riskProfile, risk, logger);
   let riskTimer: NodeJS.Timeout | undefined;
   let riskRun: Promise<void> | undefined;
+  let feedbackRun: Promise<void> | undefined;
   function reconcileRisk() {
-    if (!risk || !riskClient) return;
+    if (!risk || !riskClient || !feedback) return;
     riskRun ??= risk
       .poll(riskClient)
-      .catch(() => {
+      .catch(() =>
         logger.warn(
           { code: "RISK_SWEEP_FAILED" },
           "Risk recovery sweep failed",
-        );
-      })
+        ),
+      )
       .finally(() => {
         riskRun = undefined;
+      });
+    feedbackRun ??= disputes
+      .poll(feedback, () =>
+        logger.warn(
+          { code: "DISPUTE_FEEDBACK_ABANDONED" },
+          "Dispute feedback requires reconciliation",
+        ),
+      )
+      .catch(() =>
+        logger.warn(
+          { code: "DISPUTE_SWEEP_FAILED" },
+          "Dispute feedback sweep failed",
+        ),
+      )
+      .finally(() => {
+        feedbackRun = undefined;
       });
   }
   let expiryTimer: NodeJS.Timeout | undefined;
@@ -208,7 +232,7 @@ export function createRuntime(env: NodeJS.ProcessEnv) {
     ...(operator
       ? {
           operator: operator.router,
-          storeAdmin: storeAdminRoutes(database, operator, logger),
+          storeAdmin: storeAdminRoutes(database, operator, logger, disputes),
         }
       : {}),
     storefront: createStorefrontStore(database, "standalone", catalogCache),
@@ -232,7 +256,7 @@ export function createRuntime(env: NodeJS.ProcessEnv) {
       catalogCache?.close();
       clearInterval(expiryTimer);
       clearInterval(riskTimer);
-      await Promise.all([expiryRun, riskRun]);
+      await Promise.all([expiryRun, riskRun, feedbackRun]);
       await Promise.all([pool.end(), database.destroy()]);
       await tracing.provider.shutdown();
     },

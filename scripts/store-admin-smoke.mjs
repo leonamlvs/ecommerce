@@ -49,6 +49,8 @@ test("store operators can view orders, stock, and sales; customers cannot", asyn
 
   await call("/v1/admin/orders", {}, 401);
   await call("/v1/admin/sales", {}, 401);
+  const disputes = origin + `/v1/admin/orders/${orderId}/disputes`;
+  assert.equal((await fetch(disputes)).status, 401);
   const browser = await chromium.launch();
   async function login(username, password) {
     assert(password);
@@ -76,12 +78,66 @@ test("store operators can view orders, stock, and sales; customers cannot", asyn
       (await customer.request.get(origin + "/v1/admin/sales")).status(),
       403,
     );
+    assert.equal((await customer.request.get(disputes)).status(), 403);
 
     const operator = await login(
       "synthetic-store-operator",
       process.env.KEYCLOAK_OPERATOR_PASSWORD,
     );
     await expect(operator.getByText(orderId, { exact: true })).toBeVisible();
+    await expect
+      .poll(async () => {
+        const response = await operator.request.get(disputes);
+        assert.equal(response.status(), 200);
+        return (await response.json()).payments.length;
+      })
+      .toBe(1);
+    await operator.reload();
+    const orderRow = operator.getByRole("row").filter({ hasText: orderId });
+    await orderRow.getByRole("button", { name: "Disputas" }).click();
+    await operator.getByRole("button", { name: "Nova disputa" }).click();
+    await operator.getByRole("button", { name: "Registrar revisão" }).click();
+    await expect(
+      operator.getByText("Registro local", { exact: true }),
+    ).toBeVisible();
+    const {
+      revisions: [first],
+    } = await (await operator.request.get(disputes)).json();
+    assert.equal(first.status, "OPEN");
+    assert.equal(first.label, null);
+    const revision = {
+      disputeId: first.disputeId,
+      paymentId: first.paymentId,
+      revision: 2,
+      status: "LOST",
+      reason: first.reason,
+      label: "FRAUD",
+      amountMinor: first.amountMinor,
+    };
+    const write = (data, source = origin) =>
+      operator.request.post(disputes, { data, headers: { Origin: source } });
+    assert.equal((await write(revision, "http://127.0.0.1:1")).status(), 403);
+    assert.equal(
+      (
+        await write({ ...revision, amountMinor: first.amountMinor + 1 })
+      ).status(),
+      422,
+    );
+    assert.equal((await write(revision)).status(), 200);
+    assert.equal((await write(revision)).status(), 200);
+    assert.equal(
+      (await write({ ...revision, label: "LEGITIMATE" })).status(),
+      409,
+    );
+    const { revisions } = await (await operator.request.get(disputes)).json();
+    assert.deepEqual(
+      revisions.map((row) => [row.revision, row.status, row.label]),
+      [
+        [2, "LOST", "FRAUD"],
+        [1, "OPEN", null],
+      ],
+    );
+    await operator.keyboard.press("Escape");
     await operator.getByRole("tab", { name: "Estoque" }).click();
     await expect(
       operator.getByRole("columnheader", { name: "Disponível" }),

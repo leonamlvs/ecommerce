@@ -112,6 +112,8 @@ const { setTimeout: pause } = require("node:timers/promises");
 const { Client } = require("pg");
 const { chromium, expect } = require("@playwright/test");
 const { readFile, writeFile } = require("node:fs/promises");
+const knex = require("knex");
+const { createDisputeStore } = require("./apps/api/dist/disputes/store.js");
 const ec = new Client({ connectionString: process.env.EC_DATABASE_URL });
 const fe = new Client({ connectionString: process.env.FE_RUNTIME_URL });
 async function json(url, headers, status, method = "GET", data) {
@@ -200,6 +202,11 @@ async function finishReview(id) {
     ]);
     const nonOperator = await signIn("synthetic-user", process.env.KEYCLOAK_SYNTHETIC_PASSWORD, false);
     assert.equal((await nonOperator.request.get(endpoint)).status(), 403);
+    assert.equal((await nonOperator.request.get(origin + "/v1/admin/feedback")).status(), 403);
+    await pages[0].getByRole("tab", { name: "Feedback" }).click();
+    await expect(pages[0].getByText("Resultados observados")).toBeVisible();
+    await expect(pages[0].getByText("Revisões iniciais", { exact: true })).toBeVisible();
+    await pages[0].getByRole("tab", { name: "Mesa de revisão" }).click();
     assert.equal((await action(pages[0], { action: "claim" }, "http://127.0.0.1:1")).status(), 403);
 
     const registry = process.env.ADMIN_REVIEW_GRANTS_FILE;
@@ -256,6 +263,80 @@ async function finishReview(id) {
     await browser.close();
   }
 }
+
+async function verifyDispute(orderId, assessmentId) {
+  const e = process.env;
+  const db = knex({ client: "pg", connection: e.EC_DATABASE_URL });
+  const ledger = async () => (await ec.query(`SELECT * FROM payment WHERE order_id = $1 ORDER BY id`, [orderId])).rows;
+  const financialFacts = async () => (await ec.query(`SELECT f.* FROM financial_fact f
+    JOIN financial_operation o ON (o.session_id, o.generation, o.id) = (f.session_id, f.generation, f.operation_id)
+    JOIN payment_attempt a ON (a.session_id, a.generation, a.id) = (o.session_id, o.generation, o.attempt_id)
+    WHERE a.order_id = $1 ORDER BY f.provider_ref`, [orderId])).rows;
+  const decision = async () => (await withRiskScope(() => fe.query(`SELECT * FROM assessment_result WHERE assessment_id = $1`, [assessmentId]))).rows;
+  async function analytics() {
+    const token = await fetch(e.FRAUD_TOKEN_URL, { method: "POST", body: new URLSearchParams({
+      grant_type: "client_credentials", client_id: e.FRAUD_CLIENT_ID, client_secret: e.FRAUD_CLIENT_SECRET,
+      scope: "identity-audience assessments:feedback",
+    }) });
+    assert.equal(token.status, 200);
+    const access = (await token.json()).access_token;
+    return json(e.FRAUD_ENGINE_URL + "/v1/feedback/analytics?maturityDays=0", { Authorization: "Bearer " + access }, 200);
+  }
+  try {
+    const store = createDisputeStore(db, { tenantId: e.FRAUD_TENANT_ID, integrationId: e.FRAUD_INTEGRATION_ID });
+    const [originalPayments, originalFacts, originalDecision] = await Promise.all([ledger(), financialFacts(), decision()]);
+    assert(originalFacts.length > 0);
+    const [payment] = originalPayments;
+    const before = await analytics();
+    const opened = { disputeId: randomUUID(), paymentId: payment.id, revision: 1, status: "OPEN",
+      reason: "UNRECOGNIZED_TRANSACTION", label: null, amountMinor: Number(payment.paid_minor) };
+    const record = (revision) => store.record(orderId, "synthetic-test-operator", revision);
+    const delivered = count => expect.poll(async () => {
+      const { revisions } = await store.list(orderId);
+      return revisions.filter(row => row.disputeId === opened.disputeId && row.delivery === "CONFIRMED").length;
+    }, { timeout: 12_000 }).toBe(count);
+
+    await record(opened);
+    await delivered(1);
+    const unconfirmed = await analytics();
+    assert.equal(unconfirmed.disputed, before.disputed + 1);
+    assert.equal(unconfirmed.unlabeledMatured, before.unlabeledMatured);
+    assert.deepEqual(unconfirmed.confusionMatrix, before.confusionMatrix);
+
+    // Recreate an expired claim after Fraud Engine persisted the first attempt.
+    await ec.query(`UPDATE outbox_delivery SET status = 'PENDING', confirmed_at = NULL,
+      relay_token = $2, available_at = clock_timestamp() - interval '1 second'
+      WHERE destination = 'fe.feedback.submit.v1' AND message_id = (
+        SELECT feedback_message_id FROM synthetic_dispute_revision WHERE dispute_id = $1 AND revision = 1
+      )`, [opened.disputeId, randomUUID()]);
+    await delivered(1);
+    const { rows: [delivery] } = await ec.query(`SELECT attempts FROM outbox_delivery WHERE destination = 'fe.feedback.submit.v1'
+      AND message_id = (SELECT feedback_message_id FROM synthetic_dispute_revision WHERE dispute_id = $1 AND revision = 1)`, [opened.disputeId]);
+    assert.equal(delivery.attempts, 2);
+
+    const resolved = { ...opened, revision: 2, status: "LOST", label: "FRAUD" };
+    await Promise.all([record(resolved), record(resolved)]);
+    await delivered(2);
+    const labeled = await analytics();
+    assert.equal(labeled.lostDisputes, before.lostDisputes + 1);
+    assert.equal(labeled.confusionMatrix.fn, before.confusionMatrix.fn + 1);
+
+    const corrected = { ...resolved, revision: 3, status: "WON", label: "LEGITIMATE" };
+    await record(corrected);
+    await delivered(3);
+    const after = await analytics();
+    assert.equal(after.labeled, before.labeled + 1);
+    assert.deepEqual(after.confusionMatrix, { ...before.confusionMatrix, tn: before.confusionMatrix.tn + 1 });
+    assert.deepEqual(await ledger(), originalPayments);
+    assert.deepEqual(await financialFacts(), originalFacts);
+    assert.deepEqual(await decision(), originalDecision);
+    const { rows } = await withRiskScope(() => fe.query(
+      `SELECT revision FROM feedback_revision WHERE external_id = $1 ORDER BY revision`, [opened.disputeId]));
+    assert.deepEqual(rows.map(row => row.revision), [1, 2, 3]);
+  } finally {
+    await db.destroy();
+  }
+}
 (async () => {
   await Promise.all([ec.connect(), fe.connect()]);
   const person = guest();
@@ -282,6 +363,7 @@ async function finishReview(id) {
   await verify(reviewedOrder, "APPROVED", "CONFIRMED", "PAID", 2);
   const final = await json("http://127.0.0.1:53001/v1/orders/" + reviewedOrder, { Authorization: person }, 200);
   assert.equal(final.riskStatus, undefined);
-  console.log("Automatic outcomes and audited manual approval verified with Keycloak, RabbitMQ and signed callbacks");
+  await verifyDispute(first, approved);
+  console.log("Automatic and manual decisions and late dispute feedback verified with Keycloak, RabbitMQ and PostgreSQL");
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => Promise.allSettled([ec.end(), fe.end()]));
 NODE
