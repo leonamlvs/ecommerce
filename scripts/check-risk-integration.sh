@@ -3,6 +3,12 @@ set -euo pipefail
 
 ec="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 fe="$(cd -- "${1:?Pass a built Fraud Engine checkout}" && pwd)"
+mode="${2:-test}"
+case "$mode" in
+  test) export KEYCLOAK_OPERATOR_PASSWORD="$(openssl rand -hex 24)" ;;
+  serve) : "${KEYCLOAK_OPERATOR_PASSWORD:?Set a disposable local analyst password}" ;;
+  *) echo 'Expected test or serve' >&2; exit 2 ;;
+esac
 scratch="$(mktemp -d)"
 project="$(openssl rand -hex 6)"
 fe_compose=(docker compose --env-file /dev/null -f "$fe/compose.yaml" -p "fe-risk-$project" --profile identity --profile messaging)
@@ -12,7 +18,7 @@ cleanup() {
   local result=$?
   for pid in "${pids[@]}"; do kill -TERM "$pid" 2>/dev/null || true; done
   for pid in "${pids[@]}"; do wait "$pid" || true; done
-  if [[ "$result" != 0 ]]; then
+  if [[ "$result" != 0 && "$result" != 130 && "$result" != 143 ]]; then
     "${fe_compose[@]}" logs --tail 50 rabbitmq >&2 || true
     for log in "$scratch"/*.log; do
       [[ -f "$log" ]] && tail -30 "$log" >&2
@@ -25,6 +31,8 @@ cleanup() {
   exit "$result"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
 export POSTGRES_RUNTIME_PASSWORD="$(openssl rand -hex 24)"
@@ -34,7 +42,6 @@ export CATALOG_REDIS_URL="redis://catalog:${REDIS_PASSWORD}@127.0.0.1:57577/0"
 export KEYCLOAK_DB_PASSWORD="$(openssl rand -hex 24)"
 export KEYCLOAK_ADMIN_PASSWORD="$(openssl rand -hex 24)"
 export KEYCLOAK_OPERATOR_CLIENT_SECRET="$(openssl rand -hex 24)"
-export KEYCLOAK_OPERATOR_PASSWORD="$(openssl rand -hex 24)"
 export KEYCLOAK_SECOND_OPERATOR_PASSWORD="$(openssl rand -hex 24)"
 export KEYCLOAK_POLICY_AUTHOR_PASSWORD="$(openssl rand -hex 24)"
 export KEYCLOAK_POLICY_APPROVER_PASSWORD="$(openssl rand -hex 24)"
@@ -107,6 +114,13 @@ done
   exec node "$ec/node_modules/next/dist/bin/next" start --hostname 127.0.0.1 --port 53011) > "$scratch/storefront.log" 2>&1 &
 pids+=("$!")
 curl -fsS --retry 12 --retry-connrefused --retry-delay 1 http://127.0.0.1:53011/ >/dev/null
+
+if [[ "$mode" == "serve" ]]; then
+  echo 'Storefront at http://127.0.0.1:53011 and review desk at http://127.0.0.1:53002/admin/.'
+  echo 'Keep the same browser context for five checkouts. Sign in to the desk as synthetic-analyst-a when the fifth order enters review.'
+  wait "${pids[-1]}"
+  exit
+fi
 
 cd "$ec"
 node <<'NODE'
