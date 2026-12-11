@@ -20,7 +20,7 @@ cleanup() {
   fi
   POSTGRES_PORT=57548 "${fe_compose[@]}" down --volumes || result=1
   POSTGRES_PORT=57549 "${ec_compose[@]}" down --volumes || result=1
-  rm -f -- "$scratch"/{grants.json,review-grants.json,callbacks.json,fe.log,fe-worker.log,ec-53001.log,ec-53003.log,ec-53004.log}
+  rm -f -- "$scratch"/{grants.json,review-grants.json,callbacks.json,fe.log,fe-worker.log,ec-53001.log,ec-53003.log,ec-53004.log,storefront.log}
   rmdir -- "$scratch"
   exit "$result"
 }
@@ -103,6 +103,10 @@ done
 for port in 53001 53002 53003 53004; do
   curl -fsS --retry 10 --retry-connrefused --retry-delay 1 "http://127.0.0.1:$port/health/ready" >/dev/null
 done
+(cd "$ec/apps/storefront" && export STOREFRONT_API_URL="http://127.0.0.1:53001" NEXT_TELEMETRY_DISABLED=1
+  exec node "$ec/node_modules/next/dist/bin/next" start --hostname 127.0.0.1 --port 53011) > "$scratch/storefront.log" 2>&1 &
+pids+=("$!")
+curl -fsS --retry 12 --retry-connrefused --retry-delay 1 http://127.0.0.1:53011/ >/dev/null
 
 cd "$ec"
 node <<'NODE'
@@ -140,6 +144,19 @@ async function checkout(port, auth, mixed = false) {
   return order.orderId;
 }
 const guest = () => "Bearer " + randomBytes(32).toString("base64url");
+async function checkoutAsVisitor(page, auth) {
+  const storefront = "http://127.0.0.1:53011";
+  // Use the synthetic checkout history that triggers the configured review rule.
+  await page.context().addCookies([{ name: "terreno_cart", value: auth.slice(7), url: storefront, httpOnly: true, sameSite: "Lax" }]);
+  await page.goto(storefront);
+  await page.getByRole("button", { name: "Adicionar Mochila Serra 24 L" }).click();
+  await page.getByRole("link", { name: /Carrinho\s*1/ }).click();
+  await page.getByRole("link", { name: /Revisar pedido/ }).click();
+  await page.getByRole("button", { name: "Fazer pedido" }).click();
+  await expect(page).toHaveURL(/\/orders\/[0-9a-f-]{36}$/);
+  await expect(page.getByRole("status")).toHaveText("Pedido em revisão. Aguardando a análise do pagamento.", { timeout: 20_000 });
+  return new URL(page.url()).pathname.split("/").at(-1);
+}
 async function verify(id, expectedRisk, expectedOrder, paid, receipts = 1) {
   let observed;
   for (let retry = 0; retry < 150; retry++) {
@@ -337,6 +354,7 @@ async function verifyDispute(orderId, assessmentId) {
     await db.destroy();
   }
 }
+let visitorBrowser;
 (async () => {
   await Promise.all([ec.connect(), fe.connect()]);
   const person = guest();
@@ -345,7 +363,9 @@ async function verifyDispute(orderId, assessmentId) {
   // Wait for each acceptance before submitting the next purchase for this customer.
   for (let index = 0; index < 3; index++)
     await verify(await checkout(53001, person), "APPROVED", "CONFIRMED", "PAID");
-  const reviewedOrder = await checkout(53001, person);
+  visitorBrowser = await chromium.launch();
+  const visitor = await visitorBrowser.newPage({ viewport: { width: 390, height: 844 } });
+  const reviewedOrder = await checkoutAsVisitor(visitor, person);
   const reviewed = await verify(reviewedOrder, "REVIEW", "PENDING", "PENDING");
   const publicReview = await json("http://127.0.0.1:53001/v1/orders/" + reviewedOrder, { Authorization: person }, 200);
   assert.equal(publicReview.riskStatus, "REVIEW");
@@ -361,9 +381,12 @@ async function verifyDispute(orderId, assessmentId) {
   await fe.query("COMMIT");
   await finishReview(reviewed);
   await verify(reviewedOrder, "APPROVED", "CONFIRMED", "PAID", 2);
+  await expect(visitor.getByRole("status")).toHaveText("Pedido confirmado. Pagamento simulado concluído.", { timeout: 20_000 });
+  const isolated = await visitorBrowser.newPage();
+  assert.equal((await isolated.goto(visitor.url())).status(), 404);
   const final = await json("http://127.0.0.1:53001/v1/orders/" + reviewedOrder, { Authorization: person }, 200);
   assert.equal(final.riskStatus, undefined);
   await verifyDispute(first, approved);
   console.log("Automatic and manual decisions and late dispute feedback verified with Keycloak, RabbitMQ and PostgreSQL");
-})().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => Promise.allSettled([ec.end(), fe.end()]));
+})().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => Promise.allSettled([ec.end(), fe.end(), visitorBrowser?.close()]));
 NODE
