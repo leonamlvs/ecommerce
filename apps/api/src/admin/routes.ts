@@ -1,5 +1,6 @@
 import {
   Router,
+  json,
   type Request,
   type Response,
   type NextFunction,
@@ -9,6 +10,9 @@ import type { Logger } from "pino";
 import type { OperatorSession } from "../operator-session";
 import { withOperationScope } from "../persistence/operation-scope";
 import { readSalesProjection } from "../sales/model";
+import { parseDispute } from "../disputes/contract";
+import { DisputeProblem, type DisputeStore } from "../disputes/store";
+import { uuid } from "../risk/contract";
 
 const states = [
   "PENDING",
@@ -22,6 +26,7 @@ export function storeAdminRoutes(
   db: Knex,
   operator: OperatorSession,
   logger: Logger,
+  disputes: DisputeStore,
 ) {
   const router = Router();
   router.use(async (request, response, next) => {
@@ -36,6 +41,7 @@ export function storeAdminRoutes(
       response.status(access.status).json({ code: codes[access.status] });
       return;
     }
+    response.locals.operatorSubject = access.subject;
     next();
   });
 
@@ -48,6 +54,33 @@ export function storeAdminRoutes(
   router.get("/sales", async (_req, res) => {
     res.json(await readSalesProjection(db));
   });
+  router.get("/orders/:id/disputes", async (req, res) => {
+    if (!uuid.test(req.params.id))
+      throw new DisputeProblem(404, "ORDER_NOT_FOUND");
+    res.json(await disputes.list(req.params.id.toLowerCase()));
+  });
+  router.post(
+    "/orders/:id/disputes",
+    (req, _res, next) => {
+      if (!operator.sameOrigin(req))
+        throw new DisputeProblem(403, "OPERATOR_FORBIDDEN");
+      if (!uuid.test(req.params.id))
+        throw new DisputeProblem(404, "ORDER_NOT_FOUND");
+      next();
+    },
+    json({ limit: "4kb", inflate: false }),
+    async (req, res) => {
+      const command = parseDispute(req.body);
+      if (!command) throw new DisputeProblem(400, "DISPUTE_INVALID");
+      res.json(
+        await disputes.record(
+          req.params.id.toLowerCase(),
+          res.locals.operatorSubject,
+          command,
+        ),
+      );
+    },
+  );
   router.get("/orders", async (req, res) => {
     const number = page(req.query.page);
     const state = req.query.state;
@@ -139,6 +172,20 @@ export function storeAdminRoutes(
       if (res.headersSent) {
         next(error);
         return;
+      }
+      if (error instanceof DisputeProblem) {
+        res.status(error.status).json({ code: error.code });
+        return;
+      }
+      if (error && typeof error === "object" && "status" in error) {
+        if (
+          error.status === 400 ||
+          error.status === 413 ||
+          error.status === 415
+        ) {
+          res.status(error.status).json({ code: "DISPUTE_INVALID" });
+          return;
+        }
       }
       logger.warn(
         { code: "STORE_ADMIN_UNAVAILABLE" },

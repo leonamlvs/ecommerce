@@ -1,8 +1,19 @@
 import { useCustom } from "@refinedev/core";
-import { Alert, Button, Flex, Select, Space, Table, Tabs, Tag } from "antd";
+import {
+  Alert,
+  Button,
+  Drawer,
+  Flex,
+  Select,
+  Space,
+  Table,
+  Tabs,
+  Tag,
+} from "antd";
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { currency, dateTime, Panel, type Language } from "./panel";
+import { OrderDisputes } from "./disputes";
 import { Sales } from "./sales";
 import "./styles.css";
 
@@ -71,6 +82,7 @@ function Orders({ lang }: { lang: Language }) {
   const pt = lang === "pt";
   const [page, setPage] = useState(1);
   const [state, setState] = useState("");
+  const [disputeOrder, setDisputeOrder] = useState<string>();
   const parameters = new URLSearchParams({ page: String(page) });
   if (state) parameters.set("state", state);
   const { result, query } = useCustom<{ data: Order[]; hasNext: boolean }>({
@@ -160,8 +172,31 @@ function Orders({ lang }: { lang: Language }) {
             align: "right",
             render: money,
           },
+          {
+            render: (_, row) =>
+              BigInt(row.paidMinor) > 0n && (
+                <Button onClick={() => setDisputeOrder(row.id)}>
+                  {pt ? "Disputas" : "Disputes"}
+                </Button>
+              ),
+          },
         ]}
       />
+      <Drawer
+        title={pt ? "Disputas" : "Disputes"}
+        open={Boolean(disputeOrder)}
+        onClose={() => setDisputeOrder(undefined)}
+        size="large"
+        destroyOnHidden
+      >
+        {disputeOrder && (
+          <OrderDisputes
+            key={disputeOrder}
+            orderId={disputeOrder}
+            lang={lang}
+          />
+        )}
+      </Drawer>
       <PageControls
         lang={lang}
         page={page}
