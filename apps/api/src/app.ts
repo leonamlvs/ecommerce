@@ -17,6 +17,7 @@ export interface AppDependencies {
   paymentWebhook?: Router;
   riskWebhook?: Router;
   localDemo?: Router;
+  coordinatedDemo?: Router;
   operator?: Router;
   storeAdmin?: Router;
 }
@@ -29,6 +30,11 @@ export function createApp(dependencies: AppDependencies) {
   if (dependencies.storeAdmin) app.use("/v1/admin", dependencies.storeAdmin);
   if (dependencies.localDemo)
     app.use("/internal/demo/sessions", dependencies.localDemo);
+  if (dependencies.coordinatedDemo)
+    app.use(
+      "/internal/demo/coordinated/sessions",
+      dependencies.coordinatedDemo,
+    );
   if (dependencies.riskWebhook)
     app.use("/v1/webhooks/risk", dependencies.riskWebhook);
   if (dependencies.paymentWebhook)

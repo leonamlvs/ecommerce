@@ -75,7 +75,11 @@
       "serviceAccountsEnabled": true,
       "fullScopeAllowed": false,
       "defaultClientScopes": [],
-      "optionalClientScopes": ["identity-audience", "demo:reset"]
+      "optionalClientScopes": [
+        "identity-audience",
+        "demo:reset",
+        "demo:coordinate"
+      ]
     },
     {
       "clientId": "ecommerce-service-b",
@@ -205,6 +209,11 @@
       "attributes": {
         "include.in.token.scope": "true"
       }
+    },
+    {
+      "name": "demo:coordinate",
+      "protocol": "openid-connect",
+      "attributes": { "include.in.token.scope": "true" }
     },
     {
       "name": "demo:reset",
