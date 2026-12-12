@@ -200,7 +200,7 @@ if [[ -n "${RELEASE_FRAUD_IMAGE:-}" ]]; then
     ) > "$scratch/$role.log" 2>&1 &
     pid=$!
     pids+=("$pid")
-    curl -fsS --retry 15 --retry-connrefused --retry-delay 1 http://127.0.0.1:53012/health/ready >/dev/null
+    curl -fsS --retry 15 --retry-all-errors --max-time 4 --retry-delay 1 http://127.0.0.1:53012/health/ready >/dev/null
     docker stop -t 3 "risk-$project-$role" >/dev/null
     wait "$pid"
   done
@@ -220,13 +220,13 @@ for process in 53001:synthetic-device-01 53003:synthetic-device-blocked 53004:sy
   if [[ -n "${RELEASE_ECOMMERCE_IMAGE:-}" ]]; then image_containers+=("risk-$project-ec-$port"); fi
 done
 for port in 53001 53002 53003 53004; do
-  curl -fsS --retry 10 --retry-connrefused --retry-delay 1 "http://127.0.0.1:$port/health/ready" >/dev/null
+  curl -fsS --retry 10 --retry-all-errors --max-time 4 --retry-delay 1 "http://127.0.0.1:$port/health/ready" >/dev/null
 done
 STOREFRONT_API_URL="http://127.0.0.1:53001" NEXT_TELEMETRY_DISABLED=1 \
   run_product ec storefront node node_modules/next/dist/bin/next start apps/storefront --hostname "$HOST" --port 53011 > "$scratch/storefront.log" 2>&1 &
 pids+=("$!")
 if [[ -n "${RELEASE_ECOMMERCE_IMAGE:-}" ]]; then image_containers+=("risk-$project-storefront"); fi
-curl -fsS --retry 12 --retry-connrefused --retry-delay 1 http://127.0.0.1:53011/ >/dev/null
+curl -fsS --retry 12 --retry-all-errors --max-time 4 --retry-delay 1 http://127.0.0.1:53011/ >/dev/null
 
 if [[ "$mode" == "serve" ]]; then
   echo 'Storefront at http://127.0.0.1:53011 and review desk at http://127.0.0.1:53002/admin/.'
