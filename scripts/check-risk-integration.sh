@@ -100,11 +100,11 @@ export KEYCLOAK_API_CLIENT_SECRET="$(openssl rand -hex 24)"
 export KEYCLOAK_SERVICE_A_SECRET="$(openssl rand -hex 24)"
 export KEYCLOAK_SERVICE_B_SECRET="$(openssl rand -hex 24)"
 export KEYCLOAK_SYNTHETIC_PASSWORD="$(openssl rand -hex 24)"
-export KEYCLOAK_PORT=58185 RABBITMQ_PORT=0
+export KEYCLOAK_PORT=31609 RABBITMQ_PORT=0
 export FE_ADMIN_URL="postgresql://fraud_engine:${POSTGRES_PASSWORD}@127.0.0.1:57548/fraud_engine"
 export FE_RUNTIME_URL="postgresql://fraud_engine_app:${POSTGRES_RUNTIME_PASSWORD}@127.0.0.1:57548/fraud_engine"
 export EC_DATABASE_URL="postgresql://ecommerce:${POSTGRES_PASSWORD}@127.0.0.1:57549/ecommerce"
-export SERVICE_AUTH_ISSUER="http://127.0.0.1:58185/realms/fraud-engine-local"
+export SERVICE_AUTH_ISSUER="http://127.0.0.1:$KEYCLOAK_PORT/realms/fraud-engine-local"
 export SERVICE_AUTH_GRANTS_FILE="$scratch/grants.json" RISK_CALLBACK_TARGETS_FILE="$scratch/callbacks.json"
 export FRAUD_TOKEN_URL="$SERVICE_AUTH_ISSUER/protocol/openid-connect/token"
 export FRAUD_ENGINE_URL="http://127.0.0.1:53002" FRAUD_CLIENT_ID="fraud-engine-service-a" FRAUD_CLIENT_SECRET="$KEYCLOAK_SERVICE_A_SECRET"
