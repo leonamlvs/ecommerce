@@ -12,7 +12,11 @@ import {
 } from "../storefront/routes";
 import { StorefrontProblem, createStorefrontStore } from "../storefront/store";
 import { LocalDemoProblem, createLocalDemo } from "./reset";
-import { coordinateDemo, coordinatedCommand } from "./coordinated";
+import {
+  coordinateDemo,
+  coordinatedCommand,
+  expireCoordinatedDemo,
+} from "./coordinated";
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const params = "/:sessionId";
@@ -81,6 +85,15 @@ export function demoRoutes(
   });
 
   if (coordinated) {
+    router.post(`${params}/expire`, async (req, res) => {
+      res.json(
+        await expireCoordinatedDemo(
+          db,
+          sessionId(req.params.sessionId),
+          res.locals.ownerHash as string,
+        ),
+      );
+    });
     router.post(`${params}/reset/:phase`, json, async (req, res) => {
       res.json(
         await coordinateDemo(

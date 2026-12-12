@@ -35,6 +35,36 @@ export function coordinatedCommand(stage: string, body: unknown) {
 
 type Command = ReturnType<typeof coordinatedCommand>;
 
+export function expireCoordinatedDemo(
+  db: Knex,
+  sessionId: string,
+  owner: string,
+) {
+  const identity = { session_id: sessionId, local_owner_hash: owner };
+  return db.transaction(async (trx) => {
+    const table = () => trx("public.demo_session_local");
+    // An expiry may arrive before the first prepare. Keep a terminal row for late retries.
+    await table()
+      .insert({
+        ...identity,
+        current_generation: 1,
+        state: "EXPIRED",
+        seed_version: seedVersion,
+        expires_at: trx.raw("clock_timestamp()"),
+      })
+      .onConflict("session_id")
+      .ignore();
+    const session = await table()
+      .where(identity)
+      .forUpdate()
+      .first<{ state: string }>();
+    if (!session) throw new LocalDemoProblem(404, "DEMO_SESSION_NOT_FOUND");
+    if (!["EXPIRED", "PURGED"].includes(session.state))
+      await table().where(identity).update({ state: "EXPIRED" });
+    return { sessionId, state: "EXPIRED" };
+  });
+}
+
 export function coordinateDemo(
   db: Knex,
   sessionId: string,
@@ -77,11 +107,9 @@ export function coordinateDemo(
     }>();
     if (!session) throw new LocalDemoProblem(404, "DEMO_SESSION_NOT_FOUND");
     await requireLive();
-    if (
-      session.expires_at.toISOString() !== expiresAt ||
-      ["EXPIRED", "PURGED"].includes(session.state)
-    )
-      throw conflict();
+    if (["EXPIRED", "PURGED"].includes(session.state))
+      throw new LocalDemoProblem(410, "DEMO_SESSION_EXPIRED");
+    if (session.expires_at.toISOString() !== expiresAt) throw conflict();
 
     const reset = () =>
       trx("public.demo_coordinated_reset").where({
