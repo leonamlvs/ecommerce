@@ -23,12 +23,48 @@ if [[ "$mode" == trace ]]; then
   fi
 fi
 export RISK_SMOKE_MODE="$mode"
-scratch="$(mktemp -d)"
 pids=()
+image_containers=()
+if [[ -n "${RELEASE_ECOMMERCE_IMAGE:-}${RELEASE_FRAUD_IMAGE:-}" ]]; then
+  for ref in "${RELEASE_ECOMMERCE_IMAGE:-}" "${RELEASE_FRAUD_IMAGE:-}"; do
+    if [[ ! "$ref" =~ ^127\.0\.0\.1:[0-9]{1,5}/[a-z-]+@sha256:[0-9a-f]{64}$ ]]; then
+      echo 'Release smoke requires both product digests from the disposable loopback registry.' >&2
+      exit 2
+    fi
+  done
+fi
+scratch="$(mktemp -d)"
+
+run_product() {
+  local product="$1" role="$2"
+  shift 2
+  local checkout="$ec" image="${RELEASE_ECOMMERCE_IMAGE:-}"
+  if [[ "$product" == fe ]]; then checkout="$fe"; image="${RELEASE_FRAUD_IMAGE:-}"; fi
+  if [[ -z "$image" ]]; then
+    cd "$checkout"
+    exec "$@"
+  fi
+
+  local -a args=(--rm --name "risk-$project-$role" --network "container:$image_network" --user "$(id -u):$(id -g)"
+    --mount "type=bind,src=$scratch,dst=$scratch,readonly")
+  local key
+  for key in DATABASE_URL MIGRATION_DATABASE_URL HOST PORT NODE_ENV PAYMENT_MODE PAYMENT_TRANSPORT \
+    SYNTHETIC_WEBHOOK_SECRET SERVICE_AUTH_ISSUER SERVICE_AUTH_GRANTS_FILE ASSESSMENT_TRANSPORT RABBITMQ_URL \
+    FRAUD_ENGINE_URL FRAUD_TOKEN_URL FRAUD_CLIENT_ID FRAUD_CLIENT_SECRET FRAUD_TENANT_ID FRAUD_INTEGRATION_ID \
+    FRAUD_CALLBACK_KEY_ID FRAUD_CALLBACK_SECRET FRAUD_SYNTHETIC_DEVICE_REF RISK_CALLBACK_TARGETS_FILE \
+    KEYCLOAK_API_CLIENT_SECRET KEYCLOAK_OPERATOR_CLIENT_SECRET ADMIN_REVIEW_GRANTS_FILE ADMIN_PUBLIC_ORIGIN ADMIN_OIDC_ISSUER \
+    KEYCLOAK_OPERATOR_REDIRECT_URI KEYCLOAK_OPERATOR_RETURN_URI CATALOG_REDIS_URL STOREFRONT_API_URL NEXT_TELEMETRY_DISABLED \
+    OTEL_TRACES_EXPORTER OTEL_EXPORTER_OTLP_TRACES_ENDPOINT; do
+    if [[ -v "$key" ]]; then args+=(-e "$key"); fi
+  done
+  exec docker run "${args[@]}" "$image" "$@"
+}
 cleanup() {
   local result=$?
+  for container in "${image_containers[@]}"; do docker stop -t 3 "$container" >/dev/null 2>&1 || true; done
   for pid in "${pids[@]}"; do kill -TERM "$pid" 2>/dev/null || true; done
   for pid in "${pids[@]}"; do wait "$pid" || true; done
+  if [[ -n "${image_network:-}" ]]; then docker rm -f "$image_network" >/dev/null || result=1; fi
   if [[ "$result" != 0 && "$result" != 130 && "$result" != 143 ]]; then
     "${fe_compose[@]}" logs --tail 50 rabbitmq >&2 || true
     for log in "$scratch"/*.log; do
@@ -37,7 +73,7 @@ cleanup() {
   fi
   POSTGRES_PORT=57548 "${fe_compose[@]}" down --volumes || result=1
   POSTGRES_PORT=57549 "${ec_compose[@]}" down --volumes || result=1
-  rm -f -- "$scratch"/{grants.json,review-grants.json,callbacks.json,fe.log,fe-worker.log,ec-53001.log,ec-53003.log,ec-53004.log,storefront.log,relay.log}
+  rm -f -- "$scratch"/{grants.json,review-grants.json,callbacks.json,fe.log,fe-worker.log,ec-53001.log,ec-53003.log,ec-53004.log,storefront.log,relay.log,standalone-ec.log,standalone-fe.log}
   rmdir -- "$scratch"
   exit "$result"
 }
@@ -65,11 +101,11 @@ export KEYCLOAK_API_CLIENT_SECRET="$(openssl rand -hex 24)"
 export KEYCLOAK_SERVICE_A_SECRET="$(openssl rand -hex 24)"
 export KEYCLOAK_SERVICE_B_SECRET="$(openssl rand -hex 24)"
 export KEYCLOAK_SYNTHETIC_PASSWORD="$(openssl rand -hex 24)"
-export KEYCLOAK_PORT=58185 RABBITMQ_PORT=0
+export KEYCLOAK_PORT=31609 RABBITMQ_PORT=0
 export FE_ADMIN_URL="postgresql://fraud_engine:${POSTGRES_PASSWORD}@127.0.0.1:57548/fraud_engine"
 export FE_RUNTIME_URL="postgresql://fraud_engine_app:${POSTGRES_RUNTIME_PASSWORD}@127.0.0.1:57548/fraud_engine"
 export EC_DATABASE_URL="postgresql://ecommerce:${POSTGRES_PASSWORD}@127.0.0.1:57549/ecommerce"
-export SERVICE_AUTH_ISSUER="http://127.0.0.1:58185/realms/fraud-engine-local"
+export SERVICE_AUTH_ISSUER="http://127.0.0.1:$KEYCLOAK_PORT/realms/fraud-engine-local"
 export SERVICE_AUTH_GRANTS_FILE="$scratch/grants.json" RISK_CALLBACK_TARGETS_FILE="$scratch/callbacks.json"
 export FRAUD_TOKEN_URL="$SERVICE_AUTH_ISSUER/protocol/openid-connect/token"
 export FRAUD_ENGINE_URL="http://127.0.0.1:53002" FRAUD_CLIENT_ID="fraud-engine-service-a" FRAUD_CLIENT_SECRET="$KEYCLOAK_SERVICE_A_SECRET"
@@ -87,8 +123,30 @@ if [[ ! "$rabbitmq_address" =~ ^127\.0\.0\.1:[1-9][0-9]*$ ]]; then
 fi
 export RABBITMQ_URL="amqp://fraud_engine_worker:${RABBITMQ_PASSWORD}@$rabbitmq_address/fraud_engine"
 POSTGRES_PORT=57548 "${fe_compose[@]}" up -d --wait --wait-timeout 140 keycloak
-(cd "$fe" && MIGRATION_DATABASE_URL="$FE_ADMIN_URL" npm run db:migrate)
-(cd "$ec" && MIGRATION_DATABASE_URL="$EC_DATABASE_URL" npm run db:migrate)
+if [[ -n "${RELEASE_ECOMMERCE_IMAGE:-}" ]]; then
+  image_network="risk-$project-network"
+  docker run -d --name "$image_network" --network "ec-risk-${project}_default" \
+    -p 127.0.0.1:53001:53001 -p 127.0.0.1:53002:53002 -p 127.0.0.1:53003:53003 \
+    -p 127.0.0.1:53004:53004 -p 127.0.0.1:53011:53011 -p 127.0.0.1:53012:53012 \
+    "$RELEASE_ECOMMERCE_IMAGE" node -e '
+      const net = require("node:net");
+      for (const forward of process.argv.slice(1)) {
+        const [port, host, target] = forward.split(":");
+        net.createServer((socket) => {
+          const peer = net.connect(Number(target), host);
+          socket.on("error", () => peer.destroy());
+          peer.on("error", () => socket.destroy());
+          socket.pipe(peer).pipe(socket);
+        }).listen(Number(port), "127.0.0.1");
+      }
+    ' "57548:fe-risk-$project-postgres-1:5432" "57549:ec-risk-$project-postgres-1:5432" \
+    "57577:ec-risk-$project-redis-1:6379" "$KEYCLOAK_PORT:fe-risk-$project-keycloak-1:8080" \
+    "${rabbitmq_address##*:}:fe-risk-$project-rabbitmq-1:5672" >/dev/null
+  docker network connect "fe-risk-${project}_default" "$image_network"
+  export HOST=0.0.0.0
+fi
+(MIGRATION_DATABASE_URL="$FE_ADMIN_URL" run_product fe migrate-fe node --env-file-if-exists=.env apps/api/dist/persistence/migrate.js)
+(MIGRATION_DATABASE_URL="$EC_DATABASE_URL" run_product ec migrate-ec node --env-file-if-exists=.env apps/api/dist/persistence/migrate.js)
 
 if [[ "$mode" == trace ]]; then
   POSTGRES_PORT=57549 "${ec_compose[@]}" up -d --wait --wait-timeout 100 kafka
@@ -129,23 +187,46 @@ const { writeFile } = require("node:fs/promises");
 })().catch(error => { console.error(error); process.exitCode = 1; });
 NODE
 
+if [[ -n "${RELEASE_FRAUD_IMAGE:-}" ]]; then
+  for role in standalone-ec standalone-fe; do
+    product="${role#standalone-}"
+    database="$EC_DATABASE_URL"
+    if [[ "$product" == fe ]]; then database="$FE_RUNTIME_URL"; fi
+    image_containers+=("risk-$project-$role")
+    (
+      unset SERVICE_AUTH_ISSUER SERVICE_AUTH_GRANTS_FILE RISK_CALLBACK_TARGETS_FILE
+      DATABASE_URL="$database" PORT=53012 PAYMENT_MODE=standalone run_product "$product" "$role" \
+        node apps/api/dist/main.js
+    ) > "$scratch/$role.log" 2>&1 &
+    pid=$!
+    pids+=("$pid")
+    curl -fsS --retry 15 --retry-all-errors --max-time 4 --retry-delay 1 http://127.0.0.1:53012/health/ready >/dev/null
+    docker stop -t 3 "risk-$project-$role" >/dev/null
+    wait "$pid"
+  done
+  echo 'Both product images responded independently on their readiness endpoints.'
+fi
 DATABASE_URL="$FE_RUNTIME_URL" PORT=53002 ASSESSMENT_TRANSPORT=rabbitmq ADMIN_PUBLIC_ORIGIN="$FRAUD_ENGINE_URL" ADMIN_OIDC_ISSUER="$SERVICE_AUTH_ISSUER" \
-  node "$fe/apps/api/dist/main.js" > "$scratch/fe.log" 2>&1 &
+  run_product fe fe-api node apps/api/dist/main.js > "$scratch/fe.log" 2>&1 &
 pids+=("$!")
-DATABASE_URL="$FE_RUNTIME_URL" ASSESSMENT_TRANSPORT=rabbitmq node "$fe/apps/api/dist/worker.js" > "$scratch/fe-worker.log" 2>&1 &
+DATABASE_URL="$FE_RUNTIME_URL" ASSESSMENT_TRANSPORT=rabbitmq run_product fe fe-worker node apps/api/dist/worker.js > "$scratch/fe-worker.log" 2>&1 &
 pids+=("$!")
+if [[ -n "${RELEASE_FRAUD_IMAGE:-}" ]]; then image_containers+=("risk-$project-fe-api" "risk-$project-fe-worker"); fi
 for process in 53001:synthetic-device-01 53003:synthetic-device-blocked 53004:synthetic-device-unknown; do
   port="${process%%:*}"
-  DATABASE_URL="$EC_DATABASE_URL" PORT="$port" PAYMENT_MODE=integrated FRAUD_SYNTHETIC_DEVICE_REF="${process#*:}"     node "$ec/apps/api/dist/main.js" > "$scratch/ec-$port.log" 2>&1 &
+  DATABASE_URL="$EC_DATABASE_URL" PORT="$port" PAYMENT_MODE=integrated FRAUD_SYNTHETIC_DEVICE_REF="${process#*:}" \
+    run_product ec "ec-$port" node apps/api/dist/main.js > "$scratch/ec-$port.log" 2>&1 &
   pids+=("$!")
+  if [[ -n "${RELEASE_ECOMMERCE_IMAGE:-}" ]]; then image_containers+=("risk-$project-ec-$port"); fi
 done
 for port in 53001 53002 53003 53004; do
-  curl -fsS --retry 10 --retry-connrefused --retry-delay 1 "http://127.0.0.1:$port/health/ready" >/dev/null
+  curl -fsS --retry 10 --retry-all-errors --max-time 4 --retry-delay 1 "http://127.0.0.1:$port/health/ready" >/dev/null
 done
-(cd "$ec/apps/storefront" && export STOREFRONT_API_URL="http://127.0.0.1:53001" NEXT_TELEMETRY_DISABLED=1
-  exec node "$ec/node_modules/next/dist/bin/next" start --hostname 127.0.0.1 --port 53011) > "$scratch/storefront.log" 2>&1 &
+STOREFRONT_API_URL="http://127.0.0.1:53001" NEXT_TELEMETRY_DISABLED=1 \
+  run_product ec storefront node node_modules/next/dist/bin/next start apps/storefront --hostname "$HOST" --port 53011 > "$scratch/storefront.log" 2>&1 &
 pids+=("$!")
-curl -fsS --retry 12 --retry-connrefused --retry-delay 1 http://127.0.0.1:53011/ >/dev/null
+if [[ -n "${RELEASE_ECOMMERCE_IMAGE:-}" ]]; then image_containers+=("risk-$project-storefront"); fi
+curl -fsS --retry 12 --retry-all-errors --max-time 4 --retry-delay 1 http://127.0.0.1:53011/ >/dev/null
 
 if [[ "$mode" == "serve" ]]; then
   echo 'Storefront at http://127.0.0.1:53011 and review desk at http://127.0.0.1:53002/admin/.'
