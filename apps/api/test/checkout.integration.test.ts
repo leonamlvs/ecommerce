@@ -11,6 +11,7 @@ import {
   type CheckoutStore,
 } from "../src/storefront/checkout";
 import { createStorefrontStore } from "../src/storefront/store";
+import { finishReservation } from "../src/storefront/reservations";
 import type { CartSnapshot, OrderView } from "../src/storefront/types";
 
 let db: Knex;
@@ -168,6 +169,47 @@ function place(
 function inventory(id: string) {
   return db("inventory").where({ ...scope, sku_id: id });
 }
+
+test("settlement rejects missing or inconsistent reservations without applying stock effects", async () => {
+  const id = await sku(2);
+  const order = (await place(await cart(id)).expect(201)).body as OrderView;
+  await expect(
+    db.transaction(async (trx) => {
+      await trx("inventory")
+        .where({ ...scope, sku_id: id })
+        .update({ reserved: 0 });
+      await finishReservation(trx, scope, order.orderId, "CONSUME");
+    }),
+  ).rejects.toThrow("Reserved inventory is inconsistent");
+  expect(await inventory(id).first()).toMatchObject({
+    physical: 2,
+    reserved: 1,
+  });
+  expect(
+    await db("reservation")
+      .where({ ...scope, order_id: order.orderId })
+      .first(),
+  ).toMatchObject({ state: "ACTIVE" });
+  await db.transaction((trx) =>
+    finishReservation(trx, scope, order.orderId, "RELEASE"),
+  );
+  await expect(
+    db.transaction((trx) =>
+      finishReservation(trx, scope, order.orderId, "RELEASE"),
+    ),
+  ).rejects.toThrow("Order has no active reservations");
+  expect(await inventory(id).first()).toMatchObject({
+    physical: 2,
+    reserved: 0,
+  });
+  expect(
+    await db("stock_movement").where({
+      ...scope,
+      order_id: order.orderId,
+      kind: "RELEASE",
+    }),
+  ).toHaveLength(1);
+});
 
 test("two carts compete for one unit and the order is visible only to its owner", async () => {
   const id = await sku(1);
