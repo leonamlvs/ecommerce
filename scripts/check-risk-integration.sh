@@ -45,7 +45,7 @@ run_product() {
     exec "$@"
   fi
 
-  local -a args=(--rm --name "risk-$project-$role" --network host --user "$(id -u):$(id -g)"
+  local -a args=(--rm --name "risk-$project-$role" --network "container:$image_network" --user "$(id -u):$(id -g)"
     --mount "type=bind,src=$scratch,dst=$scratch,readonly")
   local key
   for key in DATABASE_URL MIGRATION_DATABASE_URL HOST PORT NODE_ENV PAYMENT_MODE PAYMENT_TRANSPORT \
@@ -64,6 +64,7 @@ cleanup() {
   for container in "${image_containers[@]}"; do docker stop -t 3 "$container" >/dev/null 2>&1 || true; done
   for pid in "${pids[@]}"; do kill -TERM "$pid" 2>/dev/null || true; done
   for pid in "${pids[@]}"; do wait "$pid" || true; done
+  if [[ -n "${image_network:-}" ]]; then docker rm -f "$image_network" >/dev/null || result=1; fi
   if [[ "$result" != 0 && "$result" != 130 && "$result" != 143 ]]; then
     "${fe_compose[@]}" logs --tail 50 rabbitmq >&2 || true
     for log in "$scratch"/*.log; do
@@ -122,6 +123,28 @@ if [[ ! "$rabbitmq_address" =~ ^127\.0\.0\.1:[1-9][0-9]*$ ]]; then
 fi
 export RABBITMQ_URL="amqp://fraud_engine_worker:${RABBITMQ_PASSWORD}@$rabbitmq_address/fraud_engine"
 POSTGRES_PORT=57548 "${fe_compose[@]}" up -d --wait --wait-timeout 140 keycloak
+if [[ -n "${RELEASE_ECOMMERCE_IMAGE:-}" ]]; then
+  image_network="risk-$project-network"
+  docker run -d --name "$image_network" --network "ec-risk-${project}_default" \
+    -p 127.0.0.1:53001:53001 -p 127.0.0.1:53002:53002 -p 127.0.0.1:53003:53003 \
+    -p 127.0.0.1:53004:53004 -p 127.0.0.1:53011:53011 -p 127.0.0.1:53012:53012 \
+    "$RELEASE_ECOMMERCE_IMAGE" node -e '
+      const net = require("node:net");
+      for (const forward of process.argv.slice(1)) {
+        const [port, host, target] = forward.split(":");
+        net.createServer((socket) => {
+          const peer = net.connect(Number(target), host);
+          socket.on("error", () => peer.destroy());
+          peer.on("error", () => socket.destroy());
+          socket.pipe(peer).pipe(socket);
+        }).listen(Number(port), "127.0.0.1");
+      }
+    ' "57548:fe-risk-$project-postgres-1:5432" "57549:ec-risk-$project-postgres-1:5432" \
+    "57577:ec-risk-$project-redis-1:6379" "$KEYCLOAK_PORT:fe-risk-$project-keycloak-1:8080" \
+    "${rabbitmq_address##*:}:fe-risk-$project-rabbitmq-1:5672" >/dev/null
+  docker network connect "fe-risk-${project}_default" "$image_network"
+  export HOST=0.0.0.0
+fi
 (MIGRATION_DATABASE_URL="$FE_ADMIN_URL" run_product fe migrate-fe node --env-file-if-exists=.env apps/api/dist/persistence/migrate.js)
 (MIGRATION_DATABASE_URL="$EC_DATABASE_URL" run_product ec migrate-ec node --env-file-if-exists=.env apps/api/dist/persistence/migrate.js)
 
@@ -200,7 +223,7 @@ for port in 53001 53002 53003 53004; do
   curl -fsS --retry 10 --retry-connrefused --retry-delay 1 "http://127.0.0.1:$port/health/ready" >/dev/null
 done
 STOREFRONT_API_URL="http://127.0.0.1:53001" NEXT_TELEMETRY_DISABLED=1 \
-  run_product ec storefront node node_modules/next/dist/bin/next start apps/storefront --hostname 127.0.0.1 --port 53011 > "$scratch/storefront.log" 2>&1 &
+  run_product ec storefront node node_modules/next/dist/bin/next start apps/storefront --hostname "$HOST" --port 53011 > "$scratch/storefront.log" 2>&1 &
 pids+=("$!")
 if [[ -n "${RELEASE_ECOMMERCE_IMAGE:-}" ]]; then image_containers+=("risk-$project-storefront"); fi
 curl -fsS --retry 12 --retry-connrefused --retry-delay 1 http://127.0.0.1:53011/ >/dev/null
