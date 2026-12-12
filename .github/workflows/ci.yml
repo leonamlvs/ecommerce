@@ -25,6 +25,10 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+      - name: Verify critical domain coverage
+        run: bash scripts/check-critical-coverage.sh
+      - name: Build the standalone runtime image
+        run: docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" -t product-ci .
       - run: npx --no-install playwright install --only-shell chromium
       - name: Test PostgreSQL, RabbitMQ and storefront
         run: |
