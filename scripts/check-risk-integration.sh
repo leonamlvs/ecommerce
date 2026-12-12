@@ -71,8 +71,8 @@ cleanup() {
       [[ -f "$log" ]] && tail -30 "$log" >&2
     done
   fi
-  POSTGRES_PORT=57548 "${fe_compose[@]}" down --volumes || result=1
-  POSTGRES_PORT=57549 "${ec_compose[@]}" down --volumes || result=1
+  "${fe_compose[@]}" down --volumes || result=1
+  "${ec_compose[@]}" down --volumes || result=1
   rm -f -- "$scratch"/{grants.json,review-grants.json,callbacks.json,fe.log,fe-worker.log,ec-53001.log,ec-53003.log,ec-53004.log,storefront.log,relay.log,standalone-ec.log,standalone-fe.log}
   rmdir -- "$scratch"
   exit "$result"
@@ -83,9 +83,9 @@ trap 'exit 143' TERM
 
 export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
 export POSTGRES_RUNTIME_PASSWORD="$(openssl rand -hex 24)"
+export POSTGRES_PORT=0
 export RABBITMQ_PASSWORD="$(openssl rand -hex 24)"
-export REDIS_PASSWORD="$(openssl rand -hex 24)" REDIS_PORT=57577
-export CATALOG_REDIS_URL="redis://catalog:${REDIS_PASSWORD}@127.0.0.1:57577/0"
+export REDIS_PASSWORD="$(openssl rand -hex 24)" REDIS_PORT=0
 export KEYCLOAK_DB_PASSWORD="$(openssl rand -hex 24)"
 export KEYCLOAK_ADMIN_PASSWORD="$(openssl rand -hex 24)"
 export KEYCLOAK_OPERATOR_CLIENT_SECRET="$(openssl rand -hex 24)"
@@ -102,9 +102,6 @@ export KEYCLOAK_SERVICE_A_SECRET="$(openssl rand -hex 24)"
 export KEYCLOAK_SERVICE_B_SECRET="$(openssl rand -hex 24)"
 export KEYCLOAK_SYNTHETIC_PASSWORD="$(openssl rand -hex 24)"
 export KEYCLOAK_PORT=31609 RABBITMQ_PORT=0
-export FE_ADMIN_URL="postgresql://fraud_engine:${POSTGRES_PASSWORD}@127.0.0.1:57548/fraud_engine"
-export FE_RUNTIME_URL="postgresql://fraud_engine_app:${POSTGRES_RUNTIME_PASSWORD}@127.0.0.1:57548/fraud_engine"
-export EC_DATABASE_URL="postgresql://ecommerce:${POSTGRES_PASSWORD}@127.0.0.1:57549/ecommerce"
 export SERVICE_AUTH_ISSUER="http://127.0.0.1:$KEYCLOAK_PORT/realms/fraud-engine-local"
 export SERVICE_AUTH_GRANTS_FILE="$scratch/grants.json" RISK_CALLBACK_TARGETS_FILE="$scratch/callbacks.json"
 export FRAUD_TOKEN_URL="$SERVICE_AUTH_ISSUER/protocol/openid-connect/token"
@@ -114,15 +111,29 @@ export FRAUD_CALLBACK_KEY_ID="m2-risk-key" FRAUD_CALLBACK_SECRET="$(openssl rand
 export SYNTHETIC_WEBHOOK_SECRET="$(openssl rand -hex 32)"
 export NODE_ENV=development HOST=127.0.0.1 PAYMENT_TRANSPORT=database
 
-POSTGRES_PORT=57549 "${ec_compose[@]}" up -d --wait --wait-timeout 65 postgres redis
-POSTGRES_PORT=57548 "${fe_compose[@]}" up -d --wait --wait-timeout 90 postgres rabbitmq
-rabbitmq_address="$(POSTGRES_PORT=57548 "${fe_compose[@]}" port rabbitmq 5672)"
-if [[ ! "$rabbitmq_address" =~ ^127\.0\.0\.1:[1-9][0-9]*$ ]]; then
-  echo 'Expected a published loopback address for the disposable RabbitMQ broker.' >&2
-  exit 1
-fi
+published_address() {
+  local service="$1" port="$2" address
+  shift 2
+  address="$("$@" port "$service" "$port")" || return 1
+  if [[ ! "$address" =~ ^127\.0\.0\.1:[1-9][0-9]*$ ]]; then
+    echo "Expected a published loopback address for disposable $service." >&2
+    return 1
+  fi
+  printf '%s\n' "$address"
+}
+
+"${ec_compose[@]}" up -d --wait --wait-timeout 65 postgres redis
+"${fe_compose[@]}" up -d --wait --wait-timeout 90 postgres rabbitmq
+ec_db_address="$(published_address postgres 5432 "${ec_compose[@]}")"
+fe_db_address="$(published_address postgres 5432 "${fe_compose[@]}")"
+redis_address="$(published_address redis 6379 "${ec_compose[@]}")"
+rabbitmq_address="$(published_address rabbitmq 5672 "${fe_compose[@]}")"
+export EC_DATABASE_URL="postgresql://ecommerce:${POSTGRES_PASSWORD}@$ec_db_address/ecommerce"
+export FE_ADMIN_URL="postgresql://fraud_engine:${POSTGRES_PASSWORD}@$fe_db_address/fraud_engine"
+export FE_RUNTIME_URL="postgresql://fraud_engine_app:${POSTGRES_RUNTIME_PASSWORD}@$fe_db_address/fraud_engine"
+export CATALOG_REDIS_URL="redis://catalog:${REDIS_PASSWORD}@$redis_address/0"
 export RABBITMQ_URL="amqp://fraud_engine_worker:${RABBITMQ_PASSWORD}@$rabbitmq_address/fraud_engine"
-POSTGRES_PORT=57548 "${fe_compose[@]}" up -d --wait --wait-timeout 140 keycloak
+"${fe_compose[@]}" up -d --wait --wait-timeout 140 keycloak
 if [[ -n "${RELEASE_ECOMMERCE_IMAGE:-}" ]]; then
   image_network="risk-$project-network"
   docker run -d --name "$image_network" --network "ec-risk-${project}_default" \
@@ -139,8 +150,8 @@ if [[ -n "${RELEASE_ECOMMERCE_IMAGE:-}" ]]; then
           socket.pipe(peer).pipe(socket);
         }).listen(Number(port), "127.0.0.1");
       }
-    ' "57548:fe-risk-$project-postgres-1:5432" "57549:ec-risk-$project-postgres-1:5432" \
-    "57577:ec-risk-$project-redis-1:6379" "$KEYCLOAK_PORT:fe-risk-$project-keycloak-1:8080" \
+    ' "${fe_db_address##*:}:fe-risk-$project-postgres-1:5432" "${ec_db_address##*:}:ec-risk-$project-postgres-1:5432" \
+    "${redis_address##*:}:ec-risk-$project-redis-1:6379" "$KEYCLOAK_PORT:fe-risk-$project-keycloak-1:8080" \
     "${rabbitmq_address##*:}:fe-risk-$project-rabbitmq-1:5672" >/dev/null
   docker network connect "fe-risk-${project}_default" "$image_network"
   export HOST=0.0.0.0
@@ -149,7 +160,7 @@ fi
 (MIGRATION_DATABASE_URL="$EC_DATABASE_URL" run_product ec migrate-ec node --env-file-if-exists=.env apps/api/dist/persistence/migrate.js)
 
 if [[ "$mode" == trace ]]; then
-  POSTGRES_PORT=57549 "${ec_compose[@]}" up -d --wait --wait-timeout 100 kafka
+  "${ec_compose[@]}" up -d --wait --wait-timeout 100 kafka
   for topic in ec.orders.v1 ec.payments.v1; do
     "${ec_compose[@]}" exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 \
       --create --if-not-exists --topic "$topic" --replication-factor 1 --partitions 3
@@ -158,7 +169,7 @@ if [[ "$mode" == trace ]]; then
   "${ec_compose[@]}" exec -T postgres psql -U ecommerce -d ecommerce -v ON_ERROR_STOP=1 -v "sales_password=$sales_password" <<'SQL'
 ALTER ROLE ecommerce_sales LOGIN PASSWORD :'sales_password';
 SQL
-  export SALES_DATABASE_URL="postgresql://ecommerce_sales:$sales_password@127.0.0.1:57549/ecommerce"
+  export SALES_DATABASE_URL="postgresql://ecommerce_sales:$sales_password@$ec_db_address/ecommerce"
   node "$ec/apps/api/dist/messaging/kafka-worker.js" sales-rebuild
   KAFKA_DATABASE_URL="$EC_DATABASE_URL" node "$ec/apps/api/dist/messaging/kafka-worker.js" relay > "$scratch/relay.log" 2>&1 &
   pids+=("$!")
