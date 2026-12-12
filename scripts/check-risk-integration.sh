@@ -52,7 +52,7 @@ run_product() {
     SYNTHETIC_WEBHOOK_SECRET SERVICE_AUTH_ISSUER SERVICE_AUTH_GRANTS_FILE ASSESSMENT_TRANSPORT RABBITMQ_URL \
     FRAUD_ENGINE_URL FRAUD_TOKEN_URL FRAUD_CLIENT_ID FRAUD_CLIENT_SECRET FRAUD_TENANT_ID FRAUD_INTEGRATION_ID \
     FRAUD_CALLBACK_KEY_ID FRAUD_CALLBACK_SECRET FRAUD_SYNTHETIC_DEVICE_REF RISK_CALLBACK_TARGETS_FILE \
-    KEYCLOAK_OPERATOR_CLIENT_SECRET ADMIN_REVIEW_GRANTS_FILE ADMIN_PUBLIC_ORIGIN ADMIN_OIDC_ISSUER \
+    KEYCLOAK_API_CLIENT_SECRET KEYCLOAK_OPERATOR_CLIENT_SECRET ADMIN_REVIEW_GRANTS_FILE ADMIN_PUBLIC_ORIGIN ADMIN_OIDC_ISSUER \
     KEYCLOAK_OPERATOR_REDIRECT_URI KEYCLOAK_OPERATOR_RETURN_URI CATALOG_REDIS_URL STOREFRONT_API_URL NEXT_TELEMETRY_DISABLED \
     OTEL_TRACES_EXPORTER OTEL_EXPORTER_OTLP_TRACES_ENDPOINT; do
     if [[ -v "$key" ]]; then args+=(-e "$key"); fi
@@ -170,8 +170,11 @@ if [[ -n "${RELEASE_FRAUD_IMAGE:-}" ]]; then
     database="$EC_DATABASE_URL"
     if [[ "$product" == fe ]]; then database="$FE_RUNTIME_URL"; fi
     image_containers+=("risk-$project-$role")
-    DATABASE_URL="$database" PORT=53012 PAYMENT_MODE=standalone run_product "$product" "$role" \
-      node apps/api/dist/main.js > "$scratch/$role.log" 2>&1 &
+    (
+      unset SERVICE_AUTH_ISSUER SERVICE_AUTH_GRANTS_FILE RISK_CALLBACK_TARGETS_FILE
+      DATABASE_URL="$database" PORT=53012 PAYMENT_MODE=standalone run_product "$product" "$role" \
+        node apps/api/dist/main.js
+    ) > "$scratch/$role.log" 2>&1 &
     pid=$!
     pids+=("$pid")
     curl -fsS --retry 15 --retry-connrefused --retry-delay 1 http://127.0.0.1:53012/health/ready >/dev/null
