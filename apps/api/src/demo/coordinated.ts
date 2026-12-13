@@ -51,6 +51,7 @@ export function expireCoordinatedDemo(
         state: "EXPIRED",
         seed_version: seedVersion,
         expires_at: trx.raw("clock_timestamp()"),
+        coordinated_expires_at: trx.raw("clock_timestamp()"),
       })
       .onConflict("session_id")
       .ignore();
@@ -60,7 +61,14 @@ export function expireCoordinatedDemo(
       .first<{ state: string }>();
     if (!session) throw new LocalDemoProblem(404, "DEMO_SESSION_NOT_FOUND");
     if (!["EXPIRED", "PURGED"].includes(session.state))
-      await table().where(identity).update({ state: "EXPIRED" });
+      await table()
+        .where(identity)
+        .update({
+          state: "EXPIRED",
+          coordinated_expires_at: trx.raw(
+            "least(expires_at, clock_timestamp())",
+          ),
+        });
     return { sessionId, state: "EXPIRED" };
   });
 }
@@ -96,6 +104,7 @@ export function coordinateDemo(
           state: "PROVISIONING",
           seed_version: seedVersion,
           expires_at: expiresAt,
+          coordinated_expires_at: expiresAt,
         })
         .onConflict("session_id")
         .ignore();

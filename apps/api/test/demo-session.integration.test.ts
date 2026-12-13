@@ -116,6 +116,52 @@ test("inactive, expired and absent sessions produce no effects", async () => {
   expect(effect).not.toHaveBeenCalled();
 });
 
+test("coordinated retention deletes at most one batch and keeps local reset scopes", async () => {
+  const old = await createSession({ state: "EXPIRED", expired: true });
+  const recent = await createSession({ state: "EXPIRED", expired: true });
+  const local = await createSession({ state: "EXPIRED", expired: true });
+  const sessions = (sessionId: string) =>
+    control("demo_session_local").where("session_id", sessionId);
+  const inbox = (sessionId: string) =>
+    control("inbox").where("session_id", sessionId);
+  try {
+    for (const sessionId of [old, recent, local])
+      await control.raw(
+        `
+        INSERT INTO inbox (session_id, generation, consumer_id, message_id, canonical_hash)
+        SELECT ?, 1, 'test-retention', gen_random_uuid(), repeat('a', 64) FROM generate_series(1, 130)`,
+        [sessionId],
+      );
+    await sessions(old).update({
+      expires_at: control.raw("statement_timestamp() - interval '25 hours'"),
+      coordinated_expires_at: control.raw(
+        "statement_timestamp() - interval '25 hours'",
+      ),
+    });
+    await sessions(recent).update({
+      coordinated_expires_at: control.raw(
+        "statement_timestamp() - interval '23 hours'",
+      ),
+    });
+    await sessions(local).update({
+      expires_at: control.raw("statement_timestamp() - interval '25 hours'"),
+    });
+
+    await control.raw("SELECT public.purge_coordinated_demo_batch()");
+    expect(await inbox(old).pluck("message_id")).toHaveLength(2);
+    expect(await sessions(old).first("session_id")).toBeDefined();
+    await control.raw("SELECT public.purge_coordinated_demo_batch()");
+    await control.raw("SELECT public.purge_coordinated_demo_batch()");
+    expect(await inbox(old).pluck("message_id")).toHaveLength(0);
+    expect(await sessions(old).first("session_id")).toBeUndefined();
+    expect(await inbox(recent).pluck("message_id")).toHaveLength(130);
+    expect(await inbox(local).pluck("message_id")).toHaveLength(130);
+  } finally {
+    for (const sessionId of [old, recent, local])
+      await inbox(sessionId).delete();
+  }
+});
+
 test("an old request waits for the session lock and cannot write into the next generation", async () => {
   const sessionId = await createSession();
   const unrelated = await createSession();
