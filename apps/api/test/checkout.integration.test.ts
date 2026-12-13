@@ -7,6 +7,10 @@ import request from "supertest";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { createApp } from "../src/app";
 import {
+  IdempotencyConflict,
+  runIdempotent,
+} from "../src/persistence/idempotency";
+import {
   createCheckoutStore,
   type CheckoutStore,
 } from "../src/storefront/checkout";
@@ -120,6 +124,142 @@ async function sku(physical: number, price = 1200) {
   skus.push(id);
   return id;
 }
+
+test("scoped orders share durable generation and session quotas under concurrent inserts", async () => {
+  const sessionId = randomUUID();
+  const ownerHash = "a".repeat(64);
+  const sessionRows = { session_id: sessionId };
+  const insertOrders = (
+    trx: Knex,
+    generation: number,
+    cartId: string,
+    count: number,
+  ) =>
+    trx.raw<{ rows: { id: string }[] }>(
+      `INSERT INTO orders (session_id, generation, cart_id, id, shipping_address_id,
+        state, currency, subtotal_minor, shipping_minor, discount_minor, total_minor,
+        created_at, reservation_expires_at, hard_deadline)
+      SELECT ?, ?, ?, gen_random_uuid(), 'synthetic-address-1',
+        'PENDING', 'BRL', 1200, 0, 0, 1200, statement_timestamp(),
+        statement_timestamp() + interval '30 minutes', statement_timestamp() + interval '60 minutes'
+      FROM generate_series(1, ?::integer) RETURNING id`,
+      [sessionId, generation, cartId, count],
+    );
+  const cartFor = async (generation: number) => {
+    const id = randomUUID();
+    await db("cart").insert({
+      ...sessionRows,
+      generation,
+      id,
+      owner_hash: ownerHash,
+    });
+    return id;
+  };
+  try {
+    await db("demo_session_local").insert({
+      ...sessionRows,
+      current_generation: 1,
+      state: "READY",
+      seed_version: "test",
+      local_owner_hash: ownerHash,
+      expires_at: db.raw("clock_timestamp() + interval '5 minutes'"),
+    });
+    const cartId = await cartFor(1);
+    const {
+      rows: [historical],
+    } = await insertOrders(db, 1, cartId, 99);
+    assert(historical);
+    const makeRequest = (generation: number) => ({
+      scope: { sessionId, generation, ownerHash },
+      operation: "order.create",
+      actorId: ownerHash,
+      key: randomUUID(),
+      canonicalHash: ownerHash,
+      expiresAt: new Date("2099-01-01T00:00:00Z"),
+    });
+    const persist =
+      (cart: string) =>
+      async (trx: Knex.Transaction, { generation }: { generation: number }) => {
+        const {
+          rows: [order],
+        } = await insertOrders(trx, generation, cart, 1);
+        assert(order);
+        return {
+          response_status: 201,
+          response_body: {},
+          resource_id: order.id,
+        };
+      };
+    const first = makeRequest(1);
+    const second = makeRequest(1);
+    const result = await Promise.allSettled([
+      runIdempotent(db, first, persist(cartId)),
+      runIdempotent(db, second, persist(cartId)),
+    ]);
+    const winner = result[0].status === "fulfilled" ? 0 : 1;
+    const loser = winner === 0 ? 1 : 0;
+    const receipt = result[winner];
+    assert(receipt.status === "fulfilled");
+    expect(result[loser]).toMatchObject({
+      status: "rejected",
+      reason: { code: "P0101" },
+    });
+    const accepted = winner === 0 ? first : second;
+    await expect(runIdempotent(db, accepted, persist(cartId))).resolves.toEqual(
+      receipt.value,
+    );
+    await expect(
+      runIdempotent(
+        db,
+        { ...accepted, canonicalHash: "b".repeat(64) },
+        persist(cartId),
+      ),
+    ).rejects.toBeInstanceOf(IdempotencyConflict);
+    expect(
+      await db("idempotency_record").where(sessionRows).pluck("key"),
+    ).toEqual([accepted.key]);
+    await db("orders")
+      .where({ ...sessionRows, generation: 1, id: historical.id })
+      .delete();
+    await expect(
+      runIdempotent(db, makeRequest(1), persist(cartId)),
+    ).rejects.toMatchObject({ code: "P0101" });
+
+    for (const generation of [2, 3]) {
+      await db("demo_session_local")
+        .where(sessionRows)
+        .update({ current_generation: generation });
+      await insertOrders(db, generation, await cartFor(generation), 100);
+    }
+    await db("demo_session_local")
+      .where(sessionRows)
+      .update({ current_generation: 4 });
+    const fresh = await cartFor(4);
+    await expect(
+      runIdempotent(db, makeRequest(4), persist(fresh)),
+    ).rejects.toMatchObject({ code: "P0102" });
+    expect(await db("orders").where({ ...sessionRows, generation: 4 })).toEqual(
+      [],
+    );
+    expect(
+      await db("demo_order_usage")
+        .where(sessionRows)
+        .orderBy("generation")
+        .pluck("accepted"),
+    ).toEqual(["300", "100", "100", "100"]);
+  } finally {
+    await db.transaction(async (trx) => {
+      for (const table of [
+        "idempotency_record",
+        "orders",
+        "cart",
+        "demo_order_usage",
+        "demo_session_local",
+      ])
+        await trx(table).where(sessionRows).delete();
+    });
+  }
+});
 
 function guest() {
   const token = randomBytes(32).toString("base64url");
