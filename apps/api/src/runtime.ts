@@ -210,6 +210,16 @@ export function createRuntime(env: NodeJS.ProcessEnv) {
         );
       }
     }
+    if (coordinatedDemoEnabled) {
+      await database
+        .raw("SELECT public.purge_coordinated_demo_batch()")
+        .catch(() => {
+          logger.warn(
+            { code: "DEMO_RETENTION_FAILED" },
+            "Demo retention sweep will retry",
+          );
+        });
+    }
   }
   function checkExpirations() {
     expiryRun ??= processCheckout().finally(() => {
